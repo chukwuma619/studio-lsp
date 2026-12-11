@@ -6,13 +6,13 @@ use fnn::fiber::channel::ChannelActorStateStore;
 use fnn::fiber::network::{AcceptChannelCommand, OpenChannelCommand, PeerDisconnectReason};
 use fnn::fiber::payment::SendPaymentCommand;
 use fnn::fiber::{
-    ChannelState, FiberConfig, Hash256, NetworkActorCommand, NetworkActorMessage,
-    NetworkServiceEvent, Pubkey,
+    ChannelState, FiberActorCommand, FiberConfig, Hash256, NetworkActorMessage,
+    NetworkServiceEvent, Pubkey, PublicNetworkCommand,
 };
 use fnn::gen_rand_sha256_hash;
 use fnn::invoice::CkbInvoice;
 use fnn::invoice::InvoiceBuilder;
-use fnn::rpc::invoice::{InvoiceRpcServerImpl, NewInvoiceParams};
+use fnn::rpc::invoice::{InvoiceRpcServer, InvoiceRpcServerImpl, NewInvoiceParams};
 use fnn::tests::{
     init_tracing, wait_for_network_graph_update, wait_until_node_supports_trampoline_routing,
     NetworkNode, NetworkNodeConfigBuilder, HUGE_CKB_AMOUNT,
@@ -101,7 +101,7 @@ async fn shipped_policy_holds_for_a_normal_fiber_wallet() {
         Some(u128::from(policy.open_fee_shannons))
     );
     assert_eq!(
-        quoted.liquidity_provider().map(|key| key.serialize()),
+        quoted.trampoline_route_hint().map(|key| key.serialize()),
         Some(lsp.pubkey.serialize())
     );
     let fee_refused = payer
@@ -307,7 +307,7 @@ async fn wallet_sends_through_the_lsp_and_receives_on_the_same_channel() {
         .amount(Some(send_amount))
         .payment_preimage(preimage)
         .payee_pub_key(payer.pubkey.into())
-        .liquidity_provider(lsp.pubkey.into())
+        .trampoline_route_hint(lsp.pubkey.into())
         .allow_trampoline_routing(true)
         .build_with_sign(|hash| SECP256K1.sign_ecdsa_recoverable(hash, &payer.private_key.0))
         .expect("payer invoice");
@@ -402,7 +402,7 @@ async fn unregistered_node_does_not_get_a_channel() {
         .amount(Some(u128::from(policy.min_amount_shannons)))
         .payment_preimage(preimage)
         .payee_pub_key(stranger.pubkey.into())
-        .liquidity_provider(lsp.pubkey.into())
+        .trampoline_route_hint(lsp.pubkey.into())
         .allow_trampoline_routing(true)
         .build_with_sign(|hash| SECP256K1.sign_ecdsa_recoverable(hash, &stranger.private_key.0))
         .expect("build invoice");
@@ -561,7 +561,7 @@ async fn offline_receiver_does_not_get_a_channel() {
 
     lsp.network_actor
         .send_message(NetworkActorMessage::new_command(
-            NetworkActorCommand::DisconnectPeer(
+            PublicNetworkCommand::DisconnectPeer(
                 wallet.pubkey,
                 PeerDisconnectReason::Requested,
                 None,
@@ -725,20 +725,23 @@ async fn invoice(wallet: &NetworkNode, amount: u128) -> CkbInvoice {
         Some(wallet.fiber_config.clone()),
     );
     let result = rpc
-        .new_invoice(NewInvoiceParams {
-            amount,
-            description: Some("studio-lsp".to_string()),
-            currency: fiber_json_types::Currency::Fibd,
-            payment_preimage: None,
-            payment_hash: None,
-            expiry: None,
-            fallback_address: None,
-            final_expiry_delta: None,
-            udt_type_script: None,
-            hash_algorithm: None,
-            allow_mpp: None,
-            allow_trampoline_routing: None,
-        })
+        .new_invoice(
+            &http::Extensions::new(),
+            NewInvoiceParams {
+                amount,
+                description: Some("studio-lsp".to_string()),
+                currency: fiber_json_types::Currency::Fibd,
+                payment_preimage: None,
+                payment_hash: None,
+                expiry: None,
+                fallback_address: None,
+                final_expiry_delta: None,
+                udt_type_script: None,
+                hash_algorithm: None,
+                allow_mpp: None,
+                allow_trampoline_routing: None,
+            },
+        )
         .await
         .expect("new invoice");
     CkbInvoice::from_str(&result.invoice_address).expect("invoice address")
@@ -764,7 +767,7 @@ async fn accept_channel(node: &mut NetworkNode, peer: Pubkey, funding_amount: u1
         })
         .await;
     let message = |rpc_reply| {
-        NetworkActorMessage::Command(NetworkActorCommand::AcceptChannel(
+        NetworkActorMessage::new_command(FiberActorCommand::AcceptChannel(
             AcceptChannelCommand {
                 temp_channel_id,
                 funding_amount,
@@ -791,7 +794,7 @@ async fn open_channel(
     tlc_fee_proportional_millionths: Option<u128>,
 ) -> Result<(), String> {
     let message = |rpc_reply| {
-        NetworkActorMessage::Command(NetworkActorCommand::OpenChannel(
+        NetworkActorMessage::new_command(FiberActorCommand::OpenChannel(
             OpenChannelCommand {
                 pubkey: to,
                 funding_amount,

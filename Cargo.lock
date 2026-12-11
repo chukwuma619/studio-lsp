@@ -1892,12 +1892,12 @@ checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 
 [[package]]
 name = "fiber-json-types"
-version = "0.10.1"
-source = "git+https://github.com/chukwuma619/fiber.git?branch=feat%2Fjit-channel#293659ee3090b274107ee96aeaccad74cd3c3589"
+version = "0.11.0-rc2"
+source = "git+https://github.com/chukwuma619/fiber.git?rev=2e9909f3d15a1b4959bc6bfe9162f0f40dbb7b98#2e9909f3d15a1b4959bc6bfe9162f0f40dbb7b98"
 dependencies = [
  "ckb-jsonrpc-types",
  "ckb-types",
- "fiber-types 0.10.1",
+ "fiber-types 0.11.0-rc2",
  "hex",
  "molecule",
  "musig2",
@@ -1922,18 +1922,19 @@ dependencies = [
 
 [[package]]
 name = "fiber-store"
-version = "0.10.1"
-source = "git+https://github.com/chukwuma619/fiber.git?branch=feat%2Fjit-channel#293659ee3090b274107ee96aeaccad74cd3c3589"
+version = "0.11.0-rc2"
+source = "git+https://github.com/chukwuma619/fiber.git?rev=2e9909f3d15a1b4959bc6bfe9162f0f40dbb7b98#2e9909f3d15a1b4959bc6bfe9162f0f40dbb7b98"
 dependencies = [
  "anyhow",
  "bincode 1.3.3",
  "ckb-types",
  "console_error_panic_hook",
  "fiber-types 0.10.0-rc1",
- "fiber-types 0.10.1",
+ "fiber-types 0.11.0-rc2",
  "fiber-wasm-db-common",
  "rusqlite",
  "serde",
+ "serde_json",
  "thiserror 1.0.69",
  "tracing",
  "wasm-bindgen",
@@ -1978,8 +1979,8 @@ dependencies = [
 
 [[package]]
 name = "fiber-types"
-version = "0.10.1"
-source = "git+https://github.com/chukwuma619/fiber.git?branch=feat%2Fjit-channel#293659ee3090b274107ee96aeaccad74cd3c3589"
+version = "0.11.0-rc2"
+source = "git+https://github.com/chukwuma619/fiber.git?rev=2e9909f3d15a1b4959bc6bfe9162f0f40dbb7b98#2e9909f3d15a1b4959bc6bfe9162f0f40dbb7b98"
 dependencies = [
  "anyhow",
  "arcode",
@@ -2016,7 +2017,7 @@ dependencies = [
 [[package]]
 name = "fiber-wasm-db-common"
 version = "0.1.0"
-source = "git+https://github.com/chukwuma619/fiber.git?branch=feat%2Fjit-channel#293659ee3090b274107ee96aeaccad74cd3c3589"
+source = "git+https://github.com/chukwuma619/fiber.git?rev=2e9909f3d15a1b4959bc6bfe9162f0f40dbb7b98#2e9909f3d15a1b4959bc6bfe9162f0f40dbb7b98"
 dependencies = [
  "anyhow",
  "bincode 2.0.1",
@@ -2049,8 +2050,8 @@ dependencies = [
 
 [[package]]
 name = "fnn"
-version = "0.10.1"
-source = "git+https://github.com/chukwuma619/fiber.git?branch=feat%2Fjit-channel#293659ee3090b274107ee96aeaccad74cd3c3589"
+version = "0.11.0-rc2"
+source = "git+https://github.com/chukwuma619/fiber.git?rev=2e9909f3d15a1b4959bc6bfe9162f0f40dbb7b98#2e9909f3d15a1b4959bc6bfe9162f0f40dbb7b98"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2073,7 +2074,7 @@ dependencies = [
  "fiber-json-types",
  "fiber-sphinx",
  "fiber-store",
- "fiber-types 0.10.1",
+ "fiber-types 0.11.0-rc2",
  "futures",
  "getrandom 0.3.4",
  "git-version",
@@ -5346,6 +5347,7 @@ dependencies = [
  "fiber-json-types",
  "fnn",
  "hex",
+ "http 1.5.0",
  "ractor",
  "secp256k1 0.30.0",
  "serde",
