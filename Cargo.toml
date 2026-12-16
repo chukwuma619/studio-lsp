@@ -20,8 +20,8 @@ toml = "0.8"
 
 [dev-dependencies]
 clap-serde-derive = "0.2.1"
-fiber-json-types = { git = "https://github.com/chukwuma619/fiber.git", rev = "2e9909f3d15a1b4959bc6bfe9162f0f40dbb7b98" }
-fnn = { git = "https://github.com/chukwuma619/fiber.git", rev = "2e9909f3d15a1b4959bc6bfe9162f0f40dbb7b98", features = ["bench", "sqlite"] }
+fiber-json-types = { git = "https://github.com/chukwuma619/fiber.git", rev = "76e4ccf2cbfd15f7e7f739b28bdb7bb11fa3b94f" }
+fnn = { git = "https://github.com/chukwuma619/fiber.git", rev = "76e4ccf2cbfd15f7e7f739b28bdb7bb11fa3b94f", features = ["bench", "sqlite"] }
 http = "1"
 ractor = "0.15"
 serde_yaml = "0.9"
