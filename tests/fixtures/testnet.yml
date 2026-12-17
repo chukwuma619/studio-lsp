@@ -24,33 +24,32 @@ fiber:
     # - "/ip4/YOUR-FIBER-NODE-PUBLIC-IP/tcp/8228"
   chain: testnet
 
-  ## Just-in-time channels. Amounts are shannons (1 CKB = 100000000).
-  ## Uncomment one role and leave the other commented.
+  ## Just-in-time (JIT) channels (CKB amounts in shannons; UDT in token units).
+  ## Uncomment one role below. Full option details are in `fnn --help`.
   ##
-  ## Liquidity node, the node that funds channels.
-  ## Also uncomment store_sync_writes above and add this node's public address to announced_addrs.
-  ## jit_open_fee is required once jit_max_funding is set. Explicit 0 charges nothing.
-  ## jit_max_funding is the payment plus the channel's reserved cell capacity, so a payment
-  ## equal to this number will not open.
+  ## Liquidity node (LSP):
   # jit_service_enabled: true
   # jit_open_fee: 1000
   # jit_min_amount: 100000000
   # jit_max_funding: 100000000000
-  ## Extra CKB locked beyond the payment. 0 leaves no spare inbound. Capped by jit_max_funding.
   # jit_inbound_cushion: 0
-  ## How many JIT channels may be unconfirmed at once. 0 opens none. [default: 8]
   # jit_max_inflight_opens: 8
+  # jit_funding_timeout_seconds: 180
+  # jit_open_failure_cooldown_seconds: 30
+  # jit_sponsor_receiver_reserve: false
+  # jit_sponsor_allowed_peers: []
+  # jit_sponsor_max_total_ckb: 100000000000
+  ## Ensure `max_inbound_peers` is sized generously for expected concurrent JIT receivers.
+  # jit_udt_type_script: '{"code_hash":"0x1142755a044bf2ee358cba9f2da187ce928c91cd4dc8692ded0337efa677d21a","hash_type":"type","args":"0x878fcc6f1f08d48e87bb1c3b3d5083f23f8a39c5d5c764f253b55b998526439b"}'
+  # jit_udt_min_amount: 1000000
+  # jit_udt_max_funding: 1000000000
+  # jit_udt_ckb_capacity: 20000000000
   ##
-  ## Receiver, the node that gets a channel from that liquidity node.
-  ## Do not set jit_open_fee here. The fee comes from the liquidity node.
-  ## Replace PASTE_LIQUIDITY_NODE_PUBKEY with that node's hex public key before uncommenting.
-  ## The node will not start if that value is left as written.
-  ## jit_max_open_fee is the largest open fee this node will quote. Match the liquidity
-  ## node's jit_open_fee. Unset accepts only 0.
-  ## jit_max_amount is the funded balance above the cell reserve.
+  ## Receiver:
   # jit_lsp_pubkey: "PASTE_LIQUIDITY_NODE_PUBKEY"
   # jit_max_open_fee: 1000
   # jit_max_amount: 100000000000
+  # jit_udt_type_script: '{"code_hash":"0x1142755a044bf2ee358cba9f2da187ce928c91cd4dc8692ded0337efa677d21a","hash_type":"type","args":"0x878fcc6f1f08d48e87bb1c3b3d5083f23f8a39c5d5c764f253b55b998526439b"}'
 
   ## SOCKS5 proxy settings
   ## Uncomment to route all outbound P2P connections through a SOCKS5 proxy (e.g. Tor).
@@ -118,6 +117,19 @@ rpc:
   # Allowing arbitrary machines to access the JSON-RPC port is dangerous and strongly discouraged.
   # Please strictly limit the access to only trusted machines.
   listening_addr: "127.0.0.1:8227"
+  # Optional dedicated WebSocket address for general signing subscriptions.
+  # ws_listening_addr: "127.0.0.1:8229"
+
+# Hosted LSP service configuration. This section is inert unless `lsp` is added
+# to `services`. Tenant state and signing keys are isolated below $BASE_DIR/lsp.
+lsp:
+  # Newly issued tenant tokens expire after 30 days (seconds).
+  token_ttl_secs: 2592000
+  max_active_tenants: 64
+  # Requested durations are shortened to this operator policy cap (7 days).
+  max_buffer_duration_ms: 604800000
+  max_pending_deliveries: 1024
+  max_pending_deliveries_per_tenant: 64
 
 ckb:
   rpc_url: "https://testnet.ckbapp.dev/"
@@ -138,3 +150,4 @@ services:
   - fiber
   - rpc
   - ckb
+  # - lsp

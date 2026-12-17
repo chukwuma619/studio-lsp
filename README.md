@@ -31,7 +31,7 @@ fiber:
   jit_max_open_fee: 1000000000
 ```
 
-`jit_max_amount` is the funded balance above the channel reserve. `jit_max_open_fee` is the highest open fee your node will quote. It matches the 10 CKB fee this node charges. With the fee unset, your node accepts only a free open, and a paid receive will not register.
+`jit_max_amount` is the funded balance above the channel reserve and must be strictly positive (`> 0`); leaving it unset or `0` prevents registration and quoting JIT terms. `jit_max_open_fee` is the highest open fee your node will quote. It matches the 10 CKB fee this node charges. With the fee unset, your node accepts only a free open, and a paid receive will not register.
 
 Then dial the node and save it so your node redials after a restart:
 
@@ -90,8 +90,11 @@ cargo run -- apply --policy policy/testnet.toml --fnn-config /path/to/config.yml
 That writes:
 
 - `announced_node_name: "Studio LSP"`
+- `max_inbound_peers`
 - `jit_service_enabled: true`
-- `jit_open_fee`, `jit_min_amount`, `jit_max_funding`, `jit_max_inflight_opens`
+- `jit_open_fee`, `jit_min_amount`, `jit_max_funding`, `jit_inbound_cushion`, `jit_max_inflight_opens`
+- `jit_funding_timeout_seconds`, `jit_open_failure_cooldown_seconds`
+- `jit_sponsor_receiver_reserve`, `jit_sponsor_allowed_peers`, `jit_sponsor_max_total_ckb`
 - `auto_accept_channel_ckb_funding_amount` and `open_channel_auto_accept_min_ckb_funding_amount`
 
 Then fund the node's CKB wallet and start `fnn` with that config. The node needs a public listen address in `announced_addrs`. Payments can only open a channel while Studio LSP is online and holds enough CKB under `max_funding_shannons`.
@@ -119,7 +122,7 @@ cargo run -- publish \
   --liquidity-json ../fiber-studio/app/shared/liquidity.json
 ```
 
-The payment cap is the funding maximum minus the 100 CKB channel reserve. The open-fee cap equals the Studio LSP fee, which is the highest fee Fiber Studio will accept from this node.
+The payment cap is the funding maximum minus the 100 CKB channel reserve (or 200 CKB when `sponsor_receiver_reserve = true`). The open-fee cap equals the Studio LSP fee, which is the highest fee Fiber Studio will accept from this node.
 
 Rebuild and ship Fiber Studio after that change. The next time a Fiber Studio node starts, it connects to Studio LSP only, registers for incoming payments, and opens a private channel with the user's CKB when they send.
 

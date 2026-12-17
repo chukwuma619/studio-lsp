@@ -8,3 +8,15 @@ min_amount_shannons = 10_000_000_000
 max_funding_shannons = 100_000_000_000
 accept_funding_shannons = 100_000_000_000
 max_inflight_opens = 4
+
+# Raise inbound peer limit above Fiber's default of 16 so concurrent wallets stay registered.
+max_inbound_peers = 256
+
+# Seconds to wait for JIT funding negotiation and cooldown after a failed open (0 disables cooldown).
+funding_timeout_seconds = 180
+open_failure_cooldown_seconds = 30
+
+# Optional 0-CKB receiver reserve sponsorship (requires allowlist, budget >= 100 CKB, and max_funding > 200 CKB).
+# sponsor_receiver_reserve = true
+# sponsor_allowed_peers = ["<RECEIVER_COMPRESSED_PUBKEY_HEX>"]
+# sponsor_max_total_ckb_shannons = 50_000_000_000

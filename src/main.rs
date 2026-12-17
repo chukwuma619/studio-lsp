@@ -148,7 +148,7 @@ fn apply_policy(policy_path: &PathBuf, config_path: &PathBuf) -> Result<(), Stri
 
 fn summary(policy: &Policy) -> String {
     let mut text = format!(
-        "Studio LSP on {}\nopen fee: {} shannons\nminimum payment: {} shannons\nmaximum funding: {} shannons\naccept funding: {} shannons\ninbound cushion: {} shannons\nwallet payment cap: {} shannons\nchannels opening at once: {}\nsponsor receiver reserve: {}",
+        "Studio LSP on {}\nopen fee: {} shannons\nminimum payment: {} shannons\nmaximum funding: {} shannons\naccept funding: {} shannons\ninbound cushion: {} shannons\nwallet payment cap: {} shannons\nchannels opening at once: {}\nmax inbound peers: {}\nfunding timeout: {}s\nopen failure cooldown: {}s\nsponsor receiver reserve: {}",
         policy.chain,
         policy.open_fee_shannons,
         policy.min_amount_shannons,
@@ -157,6 +157,9 @@ fn summary(policy: &Policy) -> String {
         policy.inbound_cushion_shannons(),
         policy.receiver_max_amount_shannons(),
         policy.max_inflight_opens,
+        policy.max_inbound_peers,
+        policy.funding_timeout_seconds,
+        policy.open_failure_cooldown_seconds,
         policy.sponsor_receiver_reserve,
     );
     if policy.sponsor_receiver_reserve {

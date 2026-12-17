@@ -39,9 +39,9 @@ fiber:
     - "/dns4/lsp.example.com/tcp/8228"
 ```
 
-`apply` removes `jit_lsp_pubkey`, `jit_max_amount`, and `jit_max_open_fee` if they are present. This node serves channels. It does not also register as a wallet.
+`apply` removes `jit_lsp_pubkey`, `jit_max_amount`, and `jit_max_open_fee` if they are present. This node serves channels. It does not also register as a wallet. It also sets `max_inbound_peers` (`256` by default, above Fiber's default of `16`) so concurrent no-channel wallets are not evicted before opening a channel. Uncomment `store_sync_writes: true` in `fiber:` on production nodes that hold others' funds.
 
-To sponsor 0-CKB receivers' 100 CKB channel reserves (such as mobile wallets before on-chain funding), uncomment `sponsor_receiver_reserve`, `sponsor_allowed_peers`, and `sponsor_max_total_ckb_shannons` in `policy/testnet.toml` before running `apply` and `check`.
+To sponsor 0-CKB receivers' 100 CKB channel reserves (such as mobile wallets before on-chain funding), uncomment `sponsor_receiver_reserve`, `sponsor_allowed_peers`, and `sponsor_max_total_ckb_shannons` in `policy/testnet.toml` or `policy/mainnet.toml` before running `apply` and `check`. Sponsorship deducts both 100 CKB reserves from `max_funding_shannons` (requiring `max_funding_shannons > 200 CKB` plus a payment), requires `sponsor_max_total_ckb_shannons >= 100 CKB`, is limited to once per peer, and persists cumulative sponsored spend across restarts.
 
 ## 3. Fund the CKB wallet
 
@@ -120,6 +120,6 @@ Keep the process up. A stopped node cannot open receive channels.
 
 Watch the CKB balance. When it drops near one `max_funding_shannons`, fund it again before the next receive.
 
-`max_inflight_opens` is how many channels may be waiting for confirmation at once (8 on testnet, 4 on mainnet). Extra receives wait or fail until one of those confirms.
+`max_inflight_opens` is how many channels may be waiting for confirmation at once (8 on testnet, 4 on mainnet). Extra receives wait or fail until one of those confirms. `funding_timeout_seconds` (default 180s) caps stalled funding negotiation and `open_failure_cooldown_seconds` (default 30s) rate-limits repeated opens to a failing peer.
 
 To change fees or caps, edit the policy, run `apply` again, restart `fnn`, then `publish` and ship a new Fiber Studio build so wallets pick up the new caps.

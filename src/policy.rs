@@ -7,6 +7,15 @@ pub const SHANNONS_PER_CKB: u64 = 100_000_000;
 /// Commitment cell plus shutdown fee. Fiber rejects channel funding below this.
 pub const CELL_RESERVE_SHANNONS: u64 = 100 * SHANNONS_PER_CKB;
 
+/// Default inbound peer cap for a public LSP so wallet registrations are not evicted early.
+pub const DEFAULT_MAX_INBOUND_PEERS: usize = 256;
+
+/// Default JIT funding negotiation timeout in seconds (matches Fiber's default).
+pub const DEFAULT_FUNDING_TIMEOUT_SECONDS: u64 = 180;
+
+/// Default cooldown after a failed or aborted JIT channel open in seconds (matches Fiber's default).
+pub const DEFAULT_OPEN_FAILURE_COOLDOWN_SECONDS: u64 = 30;
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
@@ -19,6 +28,12 @@ pub struct Policy {
     pub accept_funding_shannons: u64,
     #[serde(default = "default_inflight_opens")]
     pub max_inflight_opens: usize,
+    #[serde(default = "default_max_inbound_peers")]
+    pub max_inbound_peers: usize,
+    #[serde(default = "default_funding_timeout_seconds")]
+    pub funding_timeout_seconds: u64,
+    #[serde(default = "default_open_failure_cooldown_seconds")]
+    pub open_failure_cooldown_seconds: u64,
     #[serde(default)]
     pub sponsor_receiver_reserve: bool,
     #[serde(default)]
@@ -46,6 +61,18 @@ fn default_inflight_opens() -> usize {
     8
 }
 
+fn default_max_inbound_peers() -> usize {
+    DEFAULT_MAX_INBOUND_PEERS
+}
+
+fn default_funding_timeout_seconds() -> u64 {
+    DEFAULT_FUNDING_TIMEOUT_SECONDS
+}
+
+fn default_open_failure_cooldown_seconds() -> u64 {
+    DEFAULT_OPEN_FAILURE_COOLDOWN_SECONDS
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PolicyError {
     #[error("chain must be testnet or mainnet")]
@@ -56,17 +83,28 @@ pub enum PolicyError {
         "max funding must cover the {CELL_RESERVE_SHANNONS} shannon cell reserve plus a payment"
     )]
     Funding,
+    #[error(
+        "max funding must cover both 100 CKB cell reserves ({} shannons) plus a payment when sponsoring receiver reserves",
+        2 * CELL_RESERVE_SHANNONS
+    )]
+    SponsorFunding,
     #[error("minimum payment is larger than the largest payment Studio LSP can fund")]
     Minimum,
     #[error("max in-flight opens must be at least 1")]
     Inflight,
+    #[error("max inbound peers must be at least 1")]
+    MaxInboundPeers,
+    #[error("funding timeout must be at least 1 second")]
+    FundingTimeout,
     #[error("accept funding must leave spendable inbound above the cell reserve, and fit under max funding")]
     AcceptFunding,
     #[error("sponsor_receiver_reserve requires a non-empty sponsor_allowed_peers list")]
     SponsorAllowedPeersRequired,
     #[error("invalid pubkey in sponsor_allowed_peers: {0}")]
     InvalidSponsorPeer(String),
-    #[error("sponsor_receiver_reserve requires sponsor_max_total_ckb_shannons > 0")]
+    #[error(
+        "sponsor_receiver_reserve requires sponsor_max_total_ckb_shannons >= {CELL_RESERVE_SHANNONS} shannons"
+    )]
     SponsorBudgetRequired,
 }
 
@@ -88,8 +126,33 @@ impl Policy {
         if self.max_inflight_opens == 0 {
             return Err(PolicyError::Inflight);
         }
+        if self.max_inbound_peers == 0 {
+            return Err(PolicyError::MaxInboundPeers);
+        }
+        if self.funding_timeout_seconds == 0 {
+            return Err(PolicyError::FundingTimeout);
+        }
         if self.max_funding_shannons <= CELL_RESERVE_SHANNONS {
             return Err(PolicyError::Funding);
+        }
+        for raw in &self.sponsor_allowed_peers {
+            if normalize_compressed_pubkey(raw).is_none() {
+                return Err(PolicyError::InvalidSponsorPeer(raw.clone()));
+            }
+        }
+        if self.sponsor_receiver_reserve {
+            if self.max_funding_shannons <= self.required_reserve_shannons() {
+                return Err(PolicyError::SponsorFunding);
+            }
+            if self.sponsor_allowed_peers.is_empty() {
+                return Err(PolicyError::SponsorAllowedPeersRequired);
+            }
+            if self
+                .sponsor_max_total_ckb_shannons
+                .is_none_or(|cap| cap < CELL_RESERVE_SHANNONS)
+            {
+                return Err(PolicyError::SponsorBudgetRequired);
+            }
         }
         if self.min_amount_shannons > self.receiver_max_amount_shannons() {
             return Err(PolicyError::Minimum);
@@ -98,22 +161,6 @@ impl Policy {
             || self.accept_funding_shannons > self.max_funding_shannons
         {
             return Err(PolicyError::AcceptFunding);
-        }
-        for raw in &self.sponsor_allowed_peers {
-            if normalize_compressed_pubkey(raw).is_none() {
-                return Err(PolicyError::InvalidSponsorPeer(raw.clone()));
-            }
-        }
-        if self.sponsor_receiver_reserve {
-            if self.sponsor_allowed_peers.is_empty() {
-                return Err(PolicyError::SponsorAllowedPeersRequired);
-            }
-            if self
-                .sponsor_max_total_ckb_shannons
-                .is_none_or(|cap| cap == 0)
-            {
-                return Err(PolicyError::SponsorBudgetRequired);
-            }
         }
         Ok(())
     }
@@ -125,11 +172,20 @@ impl Policy {
             .collect()
     }
 
+    /// Channel reserve(s) deducted from `max_funding_shannons` for an open.
+    pub fn required_reserve_shannons(&self) -> u64 {
+        if self.sponsor_receiver_reserve {
+            CELL_RESERVE_SHANNONS.saturating_mul(2)
+        } else {
+            CELL_RESERVE_SHANNONS
+        }
+    }
+
     /// Largest payment this node can fund for a receiver.
-    /// The cell reserve is added on top of the payment before funding.
+    /// The required channel reserve(s) are deducted before funding.
     pub fn receiver_max_amount_shannons(&self) -> u64 {
         self.max_funding_shannons
-            .saturating_sub(CELL_RESERVE_SHANNONS)
+            .saturating_sub(self.required_reserve_shannons())
     }
 
     /// Spendable CKB left on this node's side after a just-in-time payment settles.
@@ -256,13 +312,42 @@ mod tests {
             announced_node_name: "Studio LSP".to_string(),
             open_fee_shannons: 1,
             min_amount_shannons: 1,
-            max_funding_shannons: 20_000_000_000,
+            max_funding_shannons: 30_000_000_000,
             accept_funding_shannons: 20_000_000_000,
             max_inflight_opens: 8,
+            max_inbound_peers: DEFAULT_MAX_INBOUND_PEERS,
+            funding_timeout_seconds: DEFAULT_FUNDING_TIMEOUT_SECONDS,
+            open_failure_cooldown_seconds: DEFAULT_OPEN_FAILURE_COOLDOWN_SECONDS,
             sponsor_receiver_reserve: false,
             sponsor_allowed_peers: Vec::new(),
             sponsor_max_total_ckb_shannons: None,
         }
+    }
+
+    #[test]
+    fn rejects_zero_max_inbound_peers_or_funding_timeout_and_allows_zero_cooldown() {
+        let err_inbound = Policy {
+            max_inbound_peers: 0,
+            ..shipped_amounts()
+        }
+        .validate()
+        .unwrap_err();
+        assert_eq!(err_inbound, PolicyError::MaxInboundPeers);
+
+        let err_timeout = Policy {
+            funding_timeout_seconds: 0,
+            ..shipped_amounts()
+        }
+        .validate()
+        .unwrap_err();
+        assert_eq!(err_timeout, PolicyError::FundingTimeout);
+
+        Policy {
+            open_failure_cooldown_seconds: 0,
+            ..shipped_amounts()
+        }
+        .validate()
+        .expect("cooldown 0 disables cooldown and should be allowed");
     }
 
     #[test]
@@ -271,6 +356,29 @@ mod tests {
         let pubkey_hex = hex::encode(
             secp256k1::PublicKey::from_secret_key(secp256k1::SECP256K1, &secret).serialize(),
         );
+
+        let err_sponsor_funding = Policy {
+            sponsor_receiver_reserve: true,
+            sponsor_allowed_peers: vec![pubkey_hex.clone()],
+            sponsor_max_total_ckb_shannons: Some(50_000_000_000),
+            max_funding_shannons: 2 * CELL_RESERVE_SHANNONS,
+            ..shipped_amounts()
+        }
+        .validate()
+        .unwrap_err();
+        assert_eq!(err_sponsor_funding, PolicyError::SponsorFunding);
+
+        let err_sponsor_minimum = Policy {
+            sponsor_receiver_reserve: true,
+            sponsor_allowed_peers: vec![pubkey_hex.clone()],
+            sponsor_max_total_ckb_shannons: Some(50_000_000_000),
+            max_funding_shannons: 2 * CELL_RESERVE_SHANNONS + 500,
+            min_amount_shannons: 501,
+            ..shipped_amounts()
+        }
+        .validate()
+        .unwrap_err();
+        assert_eq!(err_sponsor_minimum, PolicyError::Minimum);
 
         let err_empty = Policy {
             sponsor_receiver_reserve: true,
@@ -294,7 +402,7 @@ mod tests {
             PolicyError::InvalidSponsorPeer("not-a-pubkey".to_string())
         );
 
-        for cap in [None, Some(0)] {
+        for cap in [None, Some(0), Some(CELL_RESERVE_SHANNONS - 1)] {
             let err_budget = Policy {
                 sponsor_receiver_reserve: true,
                 sponsor_allowed_peers: vec![pubkey_hex.clone()],
@@ -314,5 +422,9 @@ mod tests {
         };
         valid.validate().expect("valid sponsored policy");
         assert_eq!(valid.normalized_sponsor_allowed_peers(), vec![pubkey_hex]);
+        assert_eq!(
+            valid.receiver_max_amount_shannons(),
+            valid.max_funding_shannons - 2 * CELL_RESERVE_SHANNONS
+        );
     }
 }

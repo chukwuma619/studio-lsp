@@ -1,4 +1,6 @@
 use std::str::FromStr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use clap_serde_derive::ClapSerde;
@@ -58,6 +60,15 @@ fn shipped_policies_become_fnn_configs() {
             u128::from(policy.inbound_cushion_shannons())
         );
         assert_eq!(config.jit_max_inflight_opens(), policy.max_inflight_opens);
+        assert_eq!(config.max_inbound_peers(), policy.max_inbound_peers);
+        assert_eq!(
+            config.jit_funding_timeout_seconds(),
+            policy.funding_timeout_seconds
+        );
+        assert_eq!(
+            config.jit_open_failure_cooldown_seconds(),
+            policy.open_failure_cooldown_seconds
+        );
         assert_eq!(
             config.auto_accept_channel_ckb_funding_amount(),
             policy.accept_funding_shannons
@@ -619,6 +630,177 @@ async fn offline_receiver_does_not_get_a_channel() {
     assert!(channels_with(&lsp, wallet.pubkey).is_empty());
 }
 
+#[derive(Clone, Debug)]
+struct ZeroBalanceWalletMiddleware {
+    fund_calls: Arc<AtomicUsize>,
+}
+
+impl ZeroBalanceWalletMiddleware {
+    fn new() -> (Self, Arc<AtomicUsize>) {
+        let fund_calls = Arc::new(AtomicUsize::new(0));
+        (
+            Self {
+                fund_calls: fund_calls.clone(),
+            },
+            fund_calls,
+        )
+    }
+}
+
+#[ractor::async_trait]
+impl fnn::ckb::tests::test_utils::MockChainActorMiddleware for ZeroBalanceWalletMiddleware {
+    async fn handle(
+        &mut self,
+        _inner_self: ractor::ActorRef<fnn::ckb::CkbChainMessage>,
+        message: fnn::ckb::CkbChainMessage,
+        _state: &mut fnn::ckb::tests::test_utils::MockChainActorState,
+    ) -> Result<Option<fnn::ckb::CkbChainMessage>, ractor::ActorProcessingErr> {
+        if let fnn::ckb::CkbChainMessage::Fund(_tx, _request, reply) = message {
+            self.fund_calls.fetch_add(1, Ordering::SeqCst);
+            let _ = reply.send(Err(fnn::ckb::FundingError::DeadCell));
+            return Ok(None);
+        }
+        Ok(Some(message))
+    }
+
+    fn clone_box(&self) -> Box<dyn fnn::ckb::tests::test_utils::MockChainActorMiddleware> {
+        Box::new(self.clone())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sponsored_policy_opens_for_zero_ckb_wallet_and_enforces_allowlist_and_budget() {
+    let _turn = NODE_TESTS.lock().await;
+    init_tracing();
+
+    let lsp_dir = Arc::new(fnn::tests::TempDir::new("studio-lsp-sponsored"));
+    let lsp_pubkey =
+        fnn::tests::get_fiber_config(lsp_dir.as_ref(), Some("Studio LSP")).public_key();
+    let lsp_pubkey_hex = hex::encode(lsp_pubkey.inner_ref());
+    let payment_cap = 100_000_u64;
+
+    let spawn_zero_wallet = |name: &'static str, pubkey_hex: String| async move {
+        let (middleware, fund_calls) = ZeroBalanceWalletMiddleware::new();
+        let wallet = NetworkNode::new_with_config(
+            NetworkNodeConfigBuilder::new()
+                .node_name(Some(name.to_string()))
+                .mock_chain_actor_middleware(Box::new(middleware))
+                .fiber_config_updater(move |config| {
+                    config.jit_lsp_pubkey = Some(pubkey_hex);
+                    config.jit_max_amount = Some(u128::from(payment_cap));
+                    config.jit_max_open_fee = Some(1_000);
+                })
+                .build(),
+        )
+        .await;
+        (wallet, fund_calls)
+    };
+
+    let (mut wallet_1, wallet_1_fund_calls) =
+        spawn_zero_wallet("sponsored-wallet-1", lsp_pubkey_hex.clone()).await;
+    let (mut wallet_2, _wallet_2_fund_calls) =
+        spawn_zero_wallet("sponsored-wallet-2", lsp_pubkey_hex.clone()).await;
+    let (mut stranger, _stranger_fund_calls) =
+        spawn_zero_wallet("unsponsored-stranger", lsp_pubkey_hex).await;
+
+    let policy_toml = format!(
+        r#"
+        chain = "testnet"
+        open_fee_shannons = 1_000
+        min_amount_shannons = 1_000
+        max_funding_shannons = {}
+        accept_funding_shannons = {}
+        max_inflight_opens = 4
+        sponsor_receiver_reserve = true
+        sponsor_allowed_peers = ["{}", "{}"]
+        sponsor_max_total_ckb_shannons = {}
+        "#,
+        2 * u128::from(CELL_RESERVE_SHANNONS) + u128::from(payment_cap),
+        u128::from(CELL_RESERVE_SHANNONS) + 50_000,
+        hex::encode(wallet_1.pubkey.serialize()),
+        hex::encode(wallet_2.pubkey.serialize()),
+        CELL_RESERVE_SHANNONS,
+    );
+    let (policy, parsed) = applied_config(&policy_toml, TESTNET_TEMPLATE);
+    assert_eq!(policy.receiver_max_amount_shannons(), payment_cap);
+
+    let mut lsp = NetworkNode::new_with_config(
+        NetworkNodeConfigBuilder::new()
+            .base_dir(lsp_dir)
+            .node_name(Some("Studio LSP".to_string()))
+            .fiber_config_updater(move |config| {
+                copy_lsp_config(config, &parsed);
+            })
+            .build(),
+    )
+    .await;
+    let mut payer = NetworkNode::new_with_node_name("sponsored-payer").await;
+
+    payer.connect_to(&mut lsp).await;
+    open_channel(&mut payer, lsp.pubkey, HUGE_CKB_AMOUNT, true, Some(0))
+        .await
+        .expect("payer opens a public channel");
+    wait_for_channel(&mut payer, lsp.pubkey).await;
+    wait_for_channel(&mut lsp, payer.pubkey).await;
+    wait_for_network_graph_update(&payer, 1).await;
+    wait_until_node_supports_trampoline_routing(&payer, &lsp).await;
+
+    stranger.connect_to(&mut lsp).await;
+    wait_for_registration(&mut stranger, &mut lsp).await;
+    wallet_1.connect_to(&mut lsp).await;
+    wait_for_registration(&mut wallet_1, &mut lsp).await;
+    wallet_2.connect_to(&mut lsp).await;
+    wait_for_registration(&mut wallet_2, &mut lsp).await;
+
+    // 1. Non-allowlisted 0-CKB wallet is not sponsored and fails.
+    let denied_invoice = invoice(&stranger, u128::from(policy.min_amount_shannons)).await;
+    let denied = payer
+        .send_payment(payment(
+            &denied_invoice,
+            u128::from(policy.min_amount_shannons) + u128::from(policy.open_fee_shannons),
+        ))
+        .await
+        .expect("send payment to non-allowlisted wallet");
+    payer.wait_until_failed(denied.payment_hash).await;
+    assert!(channels_with(&stranger, lsp.pubkey).is_empty());
+
+    // 2. Allowlisted 0-CKB wallet succeeds at the exact sponsored cap without local funding.
+    let first_amount = u128::from(policy.receiver_max_amount_shannons());
+    let first_invoice = invoice(&wallet_1, first_amount).await;
+    let first = payer
+        .send_payment(payment(
+            &first_invoice,
+            first_amount + u128::from(policy.open_fee_shannons),
+        ))
+        .await
+        .expect("send payment to sponsored allowlisted wallet");
+    let channel_id = wait_for_channel(&mut wallet_1, lsp.pubkey).await;
+    wait_for_channel(&mut lsp, wallet_1.pubkey).await;
+    payer.wait_until_success(first.payment_hash).await;
+    assert_eq!(channels_with(&wallet_1, lsp.pubkey), vec![channel_id]);
+    assert_eq!(
+        wallet_1.get_local_balance_from_channel(channel_id),
+        first_amount
+    );
+    assert_eq!(
+        wallet_1_fund_calls.load(Ordering::SeqCst),
+        0,
+        "sponsored 0-CKB wallet must not attempt local reserve funding"
+    );
+
+    // 3. Second allowlisted 0-CKB wallet is rejected once global sponsor budget is spent.
+    let second_invoice = invoice(&wallet_2, u128::from(policy.min_amount_shannons)).await;
+    let second = payer
+        .send_payment(payment(
+            &second_invoice,
+            u128::from(policy.min_amount_shannons) + u128::from(policy.open_fee_shannons),
+        ))
+        .await
+        .expect("send payment after sponsor budget exhaustion");
+    payer.wait_until_failed(second.payment_hash).await;
+    assert!(channels_with(&wallet_2, lsp.pubkey).is_empty());
+}
+
 fn applied_config(policy_toml: &str, template: &str) -> (Policy, FiberConfig) {
     let policy = Policy::from_toml(policy_toml).expect("policy");
     let rendered = apply::render(&policy, &plant_wallet_keys(template)).expect("apply");
@@ -687,21 +869,29 @@ fn is_top_level_key(line: &str) -> bool {
     !trimmed.is_empty() && !trimmed.starts_with('#') && trimmed.contains(':')
 }
 
+fn copy_lsp_config(target: &mut FiberConfig, parsed: &FiberConfig) {
+    target.jit_service_enabled = parsed.jit_service_enabled;
+    target.jit_open_fee = parsed.jit_open_fee;
+    target.jit_min_amount = parsed.jit_min_amount;
+    target.jit_max_funding = parsed.jit_max_funding;
+    target.jit_inbound_cushion = parsed.jit_inbound_cushion;
+    target.jit_max_inflight_opens = parsed.jit_max_inflight_opens;
+    target.jit_funding_timeout_seconds = parsed.jit_funding_timeout_seconds;
+    target.jit_open_failure_cooldown_seconds = parsed.jit_open_failure_cooldown_seconds;
+    target.jit_sponsor_receiver_reserve = parsed.jit_sponsor_receiver_reserve;
+    target.jit_sponsor_allowed_peers = parsed.jit_sponsor_allowed_peers.clone();
+    target.jit_sponsor_max_total_ckb = parsed.jit_sponsor_max_total_ckb;
+    target.auto_accept_channel_ckb_funding_amount = parsed.auto_accept_channel_ckb_funding_amount;
+    target.open_channel_auto_accept_min_ckb_funding_amount =
+        parsed.open_channel_auto_accept_min_ckb_funding_amount;
+}
+
 async fn start_lsp(parsed: FiberConfig) -> NetworkNode {
     NetworkNode::new_with_config(
         NetworkNodeConfigBuilder::new()
             .node_name(Some("Studio LSP".to_string()))
             .fiber_config_updater(move |config| {
-                config.jit_service_enabled = parsed.jit_service_enabled;
-                config.jit_open_fee = parsed.jit_open_fee;
-                config.jit_min_amount = parsed.jit_min_amount;
-                config.jit_max_funding = parsed.jit_max_funding;
-                config.jit_inbound_cushion = parsed.jit_inbound_cushion;
-                config.jit_max_inflight_opens = parsed.jit_max_inflight_opens;
-                config.auto_accept_channel_ckb_funding_amount =
-                    parsed.auto_accept_channel_ckb_funding_amount;
-                config.open_channel_auto_accept_min_ckb_funding_amount =
-                    parsed.open_channel_auto_accept_min_ckb_funding_amount;
+                copy_lsp_config(config, &parsed);
             })
             .build(),
     )

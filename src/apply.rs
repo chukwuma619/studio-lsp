@@ -1,13 +1,16 @@
 use crate::policy::{Policy, SHANNONS_PER_CKB};
 
-const SERVICE_KEYS: [&str; 12] = [
+const SERVICE_KEYS: [&str; 15] = [
     "announced_node_name",
+    "max_inbound_peers",
     "jit_service_enabled",
     "jit_open_fee",
     "jit_min_amount",
     "jit_max_funding",
     "jit_inbound_cushion",
     "jit_max_inflight_opens",
+    "jit_funding_timeout_seconds",
+    "jit_open_failure_cooldown_seconds",
     "jit_sponsor_receiver_reserve",
     "jit_sponsor_allowed_peers",
     "jit_sponsor_max_total_ckb",
@@ -129,6 +132,7 @@ fn service_lines(policy: &Policy, indent: &str) -> Vec<String> {
     };
     vec![
         format!("{indent}announced_node_name: {name}"),
+        format!("{indent}max_inbound_peers: {}", policy.max_inbound_peers),
         format!("{indent}jit_service_enabled: true"),
         format!("{indent}jit_open_fee: {}", policy.open_fee_shannons),
         format!("{indent}jit_min_amount: {}", policy.min_amount_shannons),
@@ -140,6 +144,14 @@ fn service_lines(policy: &Policy, indent: &str) -> Vec<String> {
         format!(
             "{indent}jit_max_inflight_opens: {}",
             policy.max_inflight_opens
+        ),
+        format!(
+            "{indent}jit_funding_timeout_seconds: {}",
+            policy.funding_timeout_seconds
+        ),
+        format!(
+            "{indent}jit_open_failure_cooldown_seconds: {}",
+            policy.open_failure_cooldown_seconds
         ),
         format!(
             "{indent}jit_sponsor_receiver_reserve: {}",
@@ -434,6 +446,9 @@ mod tests {
 fiber:
   listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
   # jit_service_enabled: false
+  max_inbound_peers: 16
+  jit_funding_timeout_seconds: 90
+  jit_open_failure_cooldown_seconds: 10
   jit_lsp_pubkey: \"02aa\"
   jit_max_amount: 5
   chain: testnet
@@ -442,10 +457,17 @@ rpc:
 ";
         let rendered = render(&policy(), input).unwrap();
         assert!(rendered.contains("announced_node_name: \"Studio LSP\""));
+        assert!(rendered.contains("max_inbound_peers: 256"));
+        assert!(!rendered.contains("max_inbound_peers: 16"));
         assert!(rendered.contains("jit_service_enabled: true"));
         assert!(rendered.contains("jit_open_fee: 1000000000"));
+        assert!(rendered.contains("jit_min_amount: 10000000000"));
         assert!(rendered.contains("jit_max_funding: 1000000000000"));
         assert!(rendered.contains("jit_inbound_cushion: 90000000000"));
+        assert!(rendered.contains("jit_funding_timeout_seconds: 180"));
+        assert!(!rendered.contains("jit_funding_timeout_seconds: 90"));
+        assert!(rendered.contains("jit_open_failure_cooldown_seconds: 30"));
+        assert!(!rendered.contains("jit_open_failure_cooldown_seconds: 10"));
         assert!(rendered.contains("auto_accept_channel_ckb_funding_amount: 100000000000"));
         assert!(rendered.contains("open_channel_auto_accept_min_ckb_funding_amount: 10000000000"));
         assert!(rendered.contains("# jit_service_enabled: false"));
