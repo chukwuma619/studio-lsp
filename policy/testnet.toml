@@ -17,3 +17,8 @@ max_funding_shannons = 1_000_000_000_000
 accept_funding_shannons = 100_000_000_000
 
 max_inflight_opens = 8
+
+# Optional 0-CKB receiver reserve sponsorship (requires both allowlist and positive cap).
+# sponsor_receiver_reserve = true
+# sponsor_allowed_peers = ["<RECEIVER_COMPRESSED_PUBKEY_HEX>"]
+# sponsor_max_total_ckb_shannons = 50_000_000_000

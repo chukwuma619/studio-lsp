@@ -147,8 +147,8 @@ fn apply_policy(policy_path: &PathBuf, config_path: &PathBuf) -> Result<(), Stri
 }
 
 fn summary(policy: &Policy) -> String {
-    format!(
-        "Studio LSP on {}\nopen fee: {} shannons\nminimum payment: {} shannons\nmaximum funding: {} shannons\naccept funding: {} shannons\ninbound cushion: {} shannons\nwallet payment cap: {} shannons\nchannels opening at once: {}",
+    let mut text = format!(
+        "Studio LSP on {}\nopen fee: {} shannons\nminimum payment: {} shannons\nmaximum funding: {} shannons\naccept funding: {} shannons\ninbound cushion: {} shannons\nwallet payment cap: {} shannons\nchannels opening at once: {}\nsponsor receiver reserve: {}",
         policy.chain,
         policy.open_fee_shannons,
         policy.min_amount_shannons,
@@ -156,8 +156,17 @@ fn summary(policy: &Policy) -> String {
         policy.accept_funding_shannons,
         policy.inbound_cushion_shannons(),
         policy.receiver_max_amount_shannons(),
-        policy.max_inflight_opens
-    )
+        policy.max_inflight_opens,
+        policy.sponsor_receiver_reserve,
+    );
+    if policy.sponsor_receiver_reserve {
+        text.push_str(&format!(
+            "\nsponsor allowed peers: {}\nsponsor max total: {} shannons",
+            policy.normalized_sponsor_allowed_peers().join(", "),
+            policy.sponsor_max_total_ckb_shannons.unwrap_or(0),
+        ));
+    }
+    text
 }
 
 fn apply_message(error: ApplyError) -> String {

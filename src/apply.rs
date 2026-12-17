@@ -1,6 +1,6 @@
 use crate::policy::{Policy, SHANNONS_PER_CKB};
 
-const SERVICE_KEYS: [&str; 9] = [
+const SERVICE_KEYS: [&str; 12] = [
     "announced_node_name",
     "jit_service_enabled",
     "jit_open_fee",
@@ -8,6 +8,9 @@ const SERVICE_KEYS: [&str; 9] = [
     "jit_max_funding",
     "jit_inbound_cushion",
     "jit_max_inflight_opens",
+    "jit_sponsor_receiver_reserve",
+    "jit_sponsor_allowed_peers",
+    "jit_sponsor_max_total_ckb",
     "auto_accept_channel_ckb_funding_amount",
     "open_channel_auto_accept_min_ckb_funding_amount",
 ];
@@ -46,9 +49,27 @@ pub fn render(policy: &Policy, config_yaml: &str) -> Result<String, ApplyError> 
     let indent = section_indent(&source, section_start, section_end);
     let owned: Vec<String> = service_lines(policy, &indent);
     let mut stripped = Vec::with_capacity(source.len());
+    let mut skipping_list_indent: Option<usize> = None;
     for (index, line) in source.iter().enumerate() {
         let in_fiber = index > section_start && index < section_end;
-        if in_fiber && (is_owned_key(line) || is_receiver_key(line)) {
+        if !in_fiber {
+            skipping_list_indent = None;
+            stripped.push(line.clone());
+            continue;
+        }
+        if let Some(parent_indent) = skipping_list_indent {
+            let trimmed = line.trim_start();
+            let line_indent = line.len() - trimmed.len();
+            if trimmed.starts_with('-') && line_indent >= parent_indent {
+                continue;
+            }
+            skipping_list_indent = None;
+        }
+        if is_active_key(line, "jit_sponsor_allowed_peers") && is_empty_block_list_header(line) {
+            skipping_list_indent = Some(line.len() - line.trim_start().len());
+            continue;
+        }
+        if is_owned_key(line) || is_receiver_key(line) {
             continue;
         }
         stripped.push(line.clone());
@@ -96,6 +117,16 @@ pub fn render(policy: &Policy, config_yaml: &str) -> Result<String, ApplyError> 
 
 fn service_lines(policy: &Policy, indent: &str) -> Vec<String> {
     let name = yaml_double_quoted(policy.announced_node_name.trim());
+    let allowed_peers = if policy.sponsor_allowed_peers.is_empty() {
+        "[]".to_string()
+    } else {
+        let quoted: Vec<String> = policy
+            .normalized_sponsor_allowed_peers()
+            .into_iter()
+            .map(|peer| format!("\"{peer}\""))
+            .collect();
+        format!("[{}]", quoted.join(", "))
+    };
     vec![
         format!("{indent}announced_node_name: {name}"),
         format!("{indent}jit_service_enabled: true"),
@@ -111,6 +142,15 @@ fn service_lines(policy: &Policy, indent: &str) -> Vec<String> {
             policy.max_inflight_opens
         ),
         format!(
+            "{indent}jit_sponsor_receiver_reserve: {}",
+            policy.sponsor_receiver_reserve
+        ),
+        format!("{indent}jit_sponsor_allowed_peers: {allowed_peers}"),
+        format!(
+            "{indent}jit_sponsor_max_total_ckb: {}",
+            policy.sponsor_max_total_ckb_shannons.unwrap_or(0)
+        ),
+        format!(
             "{indent}auto_accept_channel_ckb_funding_amount: {}",
             policy.accept_funding_shannons
         ),
@@ -118,6 +158,14 @@ fn service_lines(policy: &Policy, indent: &str) -> Vec<String> {
             "{indent}open_channel_auto_accept_min_ckb_funding_amount: {MIN_WALLET_FUNDING_SHANNONS}"
         ),
     ]
+}
+
+fn is_empty_block_list_header(line: &str) -> bool {
+    let code = code_portion(line);
+    let Some((_, value)) = code.split_once(':') else {
+        return false;
+    };
+    value.trim().is_empty()
 }
 
 /// Escape `\` and `"` so a name cannot close or extend the YAML scalar.
@@ -470,5 +518,34 @@ fiber:
     fn quotes_a_name_without_letting_a_backslash_escape_the_closer() {
         assert_eq!(yaml_double_quoted(r"a\b"), r#""a\\b""#);
         assert_eq!(yaml_double_quoted("a\"b"), r#""a\"b""#);
+    }
+
+    #[test]
+    fn renders_sponsorship_settings_and_replaces_multiline_allowlist() {
+        let secret = secp256k1::SecretKey::from_slice(&[9u8; 32]).expect("secret");
+        let peer_hex = hex::encode(
+            secp256k1::PublicKey::from_secret_key(secp256k1::SECP256K1, &secret).serialize(),
+        );
+        let mut p = policy();
+        p.sponsor_receiver_reserve = true;
+        p.sponsor_allowed_peers = vec![format!("0x{}", peer_hex.to_ascii_uppercase())];
+        p.sponsor_max_total_ckb_shannons = Some(50_000_000_000);
+
+        let input = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  jit_sponsor_receiver_reserve: false
+  jit_sponsor_allowed_peers:
+    - \"02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"
+  jit_sponsor_max_total_ckb: 10
+  chain: testnet
+";
+        let rendered = render(&p, input).unwrap();
+        assert!(rendered.contains("jit_sponsor_receiver_reserve: true"));
+        assert!(rendered.contains(&format!("jit_sponsor_allowed_peers: [\"{peer_hex}\"]")));
+        assert!(rendered.contains("jit_sponsor_max_total_ckb: 50000000000"));
+        assert!(!rendered.contains("02aaaa"));
+        let again = render(&p, &rendered).unwrap();
+        assert_eq!(rendered, again);
     }
 }

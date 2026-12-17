@@ -41,6 +41,8 @@ fiber:
 
 `apply` removes `jit_lsp_pubkey`, `jit_max_amount`, and `jit_max_open_fee` if they are present. This node serves channels. It does not also register as a wallet.
 
+To sponsor 0-CKB receivers' 100 CKB channel reserves (such as mobile wallets before on-chain funding), uncomment `sponsor_receiver_reserve`, `sponsor_allowed_peers`, and `sponsor_max_total_ckb_shannons` in `policy/testnet.toml` before running `apply` and `check`.
+
 ## 3. Fund the CKB wallet
 
 Start `fnn` once and read the CKB address it logs for the node wallet. Send it enough CKB to cover:

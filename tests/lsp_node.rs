@@ -70,7 +70,34 @@ fn shipped_policies_become_fnn_configs() {
         assert!(config.jit_max_amount().is_none());
         assert!(config.jit_max_open_fee().is_none());
         assert!(!config.jit_channel_config().open_fee_required());
+        assert!(!config.jit_sponsor_receiver_reserve());
     }
+}
+
+#[test]
+fn sponsored_policy_validates_with_fnn_config() {
+    let secret = secp256k1::SecretKey::from_slice(&[5u8; 32]).expect("secret");
+    let pk = secp256k1::PublicKey::from_secret_key(SECP256K1, &secret);
+    let peer_hex = hex::encode(pk.serialize());
+    let mut policy = Policy::from_toml(include_str!("../policy/testnet.toml")).expect("policy");
+    policy.sponsor_receiver_reserve = true;
+    policy.sponsor_allowed_peers = vec![peer_hex];
+    policy.sponsor_max_total_ckb_shannons = Some(50_000_000_000);
+    policy.validate().expect("valid sponsored policy");
+
+    let rendered = apply::render(&policy, &plant_wallet_keys(TESTNET_TEMPLATE)).expect("apply");
+    let config = parse_fiber(&rendered);
+    config
+        .validate()
+        .expect("fnn accepts sponsored testnet config");
+    assert!(config.jit_sponsor_receiver_reserve());
+    let expected_pk = Pubkey::from_slice(&pk.serialize()).expect("pubkey");
+    let allowed = config
+        .jit_sponsor_allowed_peers()
+        .expect("allowed peers should be present");
+    assert_eq!(allowed.len(), 1);
+    assert!(allowed.contains(&expected_pk));
+    assert_eq!(config.jit_sponsor_max_total_ckb(), Some(50_000_000_000));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -377,15 +404,25 @@ async fn payment_larger_than_the_cushion_opens_another_channel() {
         ))
         .await
         .expect("payment larger than the remaining inbound");
+    let second_channel = wait_for_channel(&mut wallet, lsp.pubkey).await;
     payer.wait_until_success(second_payment.payment_hash).await;
     let channels = channels_with(&wallet, lsp.pubkey);
     assert_eq!(channels.len(), 2, "the lsp should open a second channel");
-    let received: u128 = channels
-        .iter()
-        .map(|channel_id| wallet.get_local_balance_from_channel(*channel_id))
-        .sum();
-    assert_eq!(received, first_amount + second_amount);
+    let expected = first_amount + second_amount;
+    let mut received = 0;
+    for _ in 0..250 {
+        received = channels
+            .iter()
+            .map(|channel_id| wallet.get_local_balance_from_channel(*channel_id))
+            .sum();
+        if received == expected {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(received, expected);
     assert!(channels.contains(&first_channel));
+    assert!(channels.contains(&second_channel));
 }
 
 #[tokio::test(flavor = "multi_thread")]

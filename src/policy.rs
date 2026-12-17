@@ -1,3 +1,4 @@
+use secp256k1::PublicKey;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -18,6 +19,12 @@ pub struct Policy {
     pub accept_funding_shannons: u64,
     #[serde(default = "default_inflight_opens")]
     pub max_inflight_opens: usize,
+    #[serde(default)]
+    pub sponsor_receiver_reserve: bool,
+    #[serde(default)]
+    pub sponsor_allowed_peers: Vec<String>,
+    #[serde(default)]
+    pub sponsor_max_total_ckb_shannons: Option<u64>,
 }
 
 fn default_node_name() -> String {
@@ -55,6 +62,12 @@ pub enum PolicyError {
     Inflight,
     #[error("accept funding must leave spendable inbound above the cell reserve, and fit under max funding")]
     AcceptFunding,
+    #[error("sponsor_receiver_reserve requires a non-empty sponsor_allowed_peers list")]
+    SponsorAllowedPeersRequired,
+    #[error("invalid pubkey in sponsor_allowed_peers: {0}")]
+    InvalidSponsorPeer(String),
+    #[error("sponsor_receiver_reserve requires sponsor_max_total_ckb_shannons > 0")]
+    SponsorBudgetRequired,
 }
 
 impl Policy {
@@ -86,7 +99,30 @@ impl Policy {
         {
             return Err(PolicyError::AcceptFunding);
         }
+        for raw in &self.sponsor_allowed_peers {
+            if normalize_compressed_pubkey(raw).is_none() {
+                return Err(PolicyError::InvalidSponsorPeer(raw.clone()));
+            }
+        }
+        if self.sponsor_receiver_reserve {
+            if self.sponsor_allowed_peers.is_empty() {
+                return Err(PolicyError::SponsorAllowedPeersRequired);
+            }
+            if self
+                .sponsor_max_total_ckb_shannons
+                .is_none_or(|cap| cap == 0)
+            {
+                return Err(PolicyError::SponsorBudgetRequired);
+            }
+        }
         Ok(())
+    }
+
+    pub fn normalized_sponsor_allowed_peers(&self) -> Vec<String> {
+        self.sponsor_allowed_peers
+            .iter()
+            .filter_map(|raw| normalize_compressed_pubkey(raw))
+            .collect()
     }
 
     /// Largest payment this node can fund for a receiver.
@@ -101,6 +137,24 @@ impl Policy {
         self.accept_funding_shannons
             .saturating_sub(CELL_RESERVE_SHANNONS)
     }
+}
+
+fn normalize_compressed_pubkey(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let hex_str = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    if hex_str.len() != 66 || !hex_str.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let decoded = hex::decode(hex_str).ok()?;
+    let bytes: [u8; 33] = decoded.try_into().ok()?;
+    if bytes[0] != 0x02 && bytes[0] != 0x03 {
+        return None;
+    }
+    PublicKey::from_slice(&bytes).ok()?;
+    Some(hex_str.to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -205,6 +259,60 @@ mod tests {
             max_funding_shannons: 20_000_000_000,
             accept_funding_shannons: 20_000_000_000,
             max_inflight_opens: 8,
+            sponsor_receiver_reserve: false,
+            sponsor_allowed_peers: Vec::new(),
+            sponsor_max_total_ckb_shannons: None,
         }
+    }
+
+    #[test]
+    fn sponsored_policy_requires_valid_allowlist_and_positive_budget() {
+        let secret = secp256k1::SecretKey::from_slice(&[7u8; 32]).expect("secret");
+        let pubkey_hex = hex::encode(
+            secp256k1::PublicKey::from_secret_key(secp256k1::SECP256K1, &secret).serialize(),
+        );
+
+        let err_empty = Policy {
+            sponsor_receiver_reserve: true,
+            sponsor_max_total_ckb_shannons: Some(50_000_000_000),
+            ..shipped_amounts()
+        }
+        .validate()
+        .unwrap_err();
+        assert_eq!(err_empty, PolicyError::SponsorAllowedPeersRequired);
+
+        let err_bad_peer = Policy {
+            sponsor_receiver_reserve: true,
+            sponsor_allowed_peers: vec!["not-a-pubkey".to_string()],
+            sponsor_max_total_ckb_shannons: Some(50_000_000_000),
+            ..shipped_amounts()
+        }
+        .validate()
+        .unwrap_err();
+        assert_eq!(
+            err_bad_peer,
+            PolicyError::InvalidSponsorPeer("not-a-pubkey".to_string())
+        );
+
+        for cap in [None, Some(0)] {
+            let err_budget = Policy {
+                sponsor_receiver_reserve: true,
+                sponsor_allowed_peers: vec![pubkey_hex.clone()],
+                sponsor_max_total_ckb_shannons: cap,
+                ..shipped_amounts()
+            }
+            .validate()
+            .unwrap_err();
+            assert_eq!(err_budget, PolicyError::SponsorBudgetRequired);
+        }
+
+        let valid = Policy {
+            sponsor_receiver_reserve: true,
+            sponsor_allowed_peers: vec![format!("0X{}", pubkey_hex.to_ascii_uppercase())],
+            sponsor_max_total_ckb_shannons: Some(50_000_000_000),
+            ..shipped_amounts()
+        };
+        valid.validate().expect("valid sponsored policy");
+        assert_eq!(valid.normalized_sponsor_allowed_peers(), vec![pubkey_hex]);
     }
 }
