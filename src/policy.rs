@@ -123,7 +123,9 @@ pub enum PolicyError {
         2 * CELL_RESERVE_SHANNONS
     )]
     SelfFundedFunding,
-    #[error("self_funded_reserve requires min_amount_shannons > {CELL_RESERVE_SHANNONS} shannons")]
+    #[error(
+        "self_funded_reserve requires min_amount_shannons > channel reserve + open_fee_shannons"
+    )]
     SelfFundedMinimum,
     #[error("preimage timeout must be at least 1 second")]
     PreimageTimeout,
@@ -173,7 +175,9 @@ impl Policy {
             if self.max_funding_shannons <= 2 * CELL_RESERVE_SHANNONS {
                 return Err(PolicyError::SelfFundedFunding);
             }
-            if self.min_amount_shannons <= CELL_RESERVE_SHANNONS {
+            if self.min_amount_shannons
+                <= CELL_RESERVE_SHANNONS.saturating_add(self.open_fee_shannons)
+            {
                 return Err(PolicyError::SelfFundedMinimum);
             }
         }
@@ -484,7 +488,8 @@ mod tests {
         assert_eq!(
             Policy {
                 self_funded_reserve: true,
-                min_amount_shannons: CELL_RESERVE_SHANNONS,
+                open_fee_shannons: 2 * SHANNONS_PER_CKB,
+                min_amount_shannons: CELL_RESERVE_SHANNONS + 2 * SHANNONS_PER_CKB,
                 max_funding_shannons: 300 * SHANNONS_PER_CKB,
                 ..shipped_amounts()
             }
