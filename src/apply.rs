@@ -1,6 +1,8 @@
-use crate::policy::{Policy, SHANNONS_PER_CKB};
+use crate::policy::{
+    Policy, DEFAULT_MAX_INFLIGHT_OPENS_PER_IP, DEFAULT_PREIMAGE_TIMEOUT_SECONDS, SHANNONS_PER_CKB,
+};
 
-const SERVICE_KEYS: [&str; 15] = [
+const SERVICE_KEYS: [&str; 18] = [
     "announced_node_name",
     "max_inbound_peers",
     "jit_service_enabled",
@@ -14,6 +16,9 @@ const SERVICE_KEYS: [&str; 15] = [
     "jit_sponsor_receiver_reserve",
     "jit_sponsor_allowed_peers",
     "jit_sponsor_max_total_ckb",
+    "jit_self_funded_reserve",
+    "jit_preimage_timeout_seconds",
+    "jit_max_inflight_opens_per_ip",
     "auto_accept_channel_ckb_funding_amount",
     "open_channel_auto_accept_min_ckb_funding_amount",
 ];
@@ -161,6 +166,22 @@ fn service_lines(policy: &Policy, indent: &str) -> Vec<String> {
         format!(
             "{indent}jit_sponsor_max_total_ckb: {}",
             policy.sponsor_max_total_ckb_shannons.unwrap_or(0)
+        ),
+        format!(
+            "{indent}jit_self_funded_reserve: {}",
+            policy.self_funded_reserve
+        ),
+        format!(
+            "{indent}jit_preimage_timeout_seconds: {}",
+            policy
+                .preimage_timeout_seconds
+                .unwrap_or(DEFAULT_PREIMAGE_TIMEOUT_SECONDS)
+        ),
+        format!(
+            "{indent}jit_max_inflight_opens_per_ip: {}",
+            policy
+                .max_inflight_opens_per_ip
+                .unwrap_or(DEFAULT_MAX_INFLIGHT_OPENS_PER_IP)
         ),
         format!(
             "{indent}auto_accept_channel_ckb_funding_amount: {}",
@@ -460,8 +481,11 @@ rpc:
         assert!(rendered.contains("max_inbound_peers: 256"));
         assert!(!rendered.contains("max_inbound_peers: 16"));
         assert!(rendered.contains("jit_service_enabled: true"));
-        assert!(rendered.contains("jit_open_fee: 1000000000"));
-        assert!(rendered.contains("jit_min_amount: 10000000000"));
+        assert!(rendered.contains("jit_open_fee: 200000000"));
+        assert!(rendered.contains("jit_min_amount: 11000000000"));
+        assert!(rendered.contains("jit_self_funded_reserve: true"));
+        assert!(rendered.contains("jit_preimage_timeout_seconds: 15"));
+        assert!(rendered.contains("jit_max_inflight_opens_per_ip: 2"));
         assert!(rendered.contains("jit_max_funding: 1000000000000"));
         assert!(rendered.contains("jit_inbound_cushion: 90000000000"));
         assert!(rendered.contains("jit_funding_timeout_seconds: 180"));

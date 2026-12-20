@@ -16,6 +16,12 @@ pub const DEFAULT_FUNDING_TIMEOUT_SECONDS: u64 = 180;
 /// Default cooldown after a failed or aborted JIT channel open in seconds (matches Fiber's default).
 pub const DEFAULT_OPEN_FAILURE_COOLDOWN_SECONDS: u64 = 30;
 
+/// Default timeout waiting for receiver preimage on a pre-broadcast JIT channel (seconds).
+pub const DEFAULT_PREIMAGE_TIMEOUT_SECONDS: u64 = 15;
+
+/// Default per-IP limit for concurrent in-flight JIT channel opens.
+pub const DEFAULT_MAX_INFLIGHT_OPENS_PER_IP: usize = 2;
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
@@ -40,6 +46,12 @@ pub struct Policy {
     pub sponsor_allowed_peers: Vec<String>,
     #[serde(default)]
     pub sponsor_max_total_ckb_shannons: Option<u64>,
+    #[serde(default)]
+    pub self_funded_reserve: bool,
+    #[serde(default)]
+    pub preimage_timeout_seconds: Option<u64>,
+    #[serde(default)]
+    pub max_inflight_opens_per_ip: Option<usize>,
 }
 
 fn default_node_name() -> String {
@@ -106,6 +118,17 @@ pub enum PolicyError {
         "sponsor_receiver_reserve requires sponsor_max_total_ckb_shannons >= {CELL_RESERVE_SHANNONS} shannons"
     )]
     SponsorBudgetRequired,
+    #[error(
+        "max funding must cover both 100 CKB cell reserves ({} shannons) plus a payment when self_funded_reserve is enabled",
+        2 * CELL_RESERVE_SHANNONS
+    )]
+    SelfFundedFunding,
+    #[error("self_funded_reserve requires min_amount_shannons > {CELL_RESERVE_SHANNONS} shannons")]
+    SelfFundedMinimum,
+    #[error("preimage timeout must be at least 1 second")]
+    PreimageTimeout,
+    #[error("max in-flight opens per IP must be at least 1")]
+    MaxInflightOpensPerIp,
 }
 
 impl Policy {
@@ -132,12 +155,26 @@ impl Policy {
         if self.funding_timeout_seconds == 0 {
             return Err(PolicyError::FundingTimeout);
         }
+        if self.preimage_timeout_seconds == Some(0) {
+            return Err(PolicyError::PreimageTimeout);
+        }
+        if self.max_inflight_opens_per_ip == Some(0) {
+            return Err(PolicyError::MaxInflightOpensPerIp);
+        }
         if self.max_funding_shannons <= CELL_RESERVE_SHANNONS {
             return Err(PolicyError::Funding);
         }
         for raw in &self.sponsor_allowed_peers {
             if normalize_compressed_pubkey(raw).is_none() {
                 return Err(PolicyError::InvalidSponsorPeer(raw.clone()));
+            }
+        }
+        if self.self_funded_reserve {
+            if self.max_funding_shannons <= 2 * CELL_RESERVE_SHANNONS {
+                return Err(PolicyError::SelfFundedFunding);
+            }
+            if self.min_amount_shannons <= CELL_RESERVE_SHANNONS {
+                return Err(PolicyError::SelfFundedMinimum);
             }
         }
         if self.sponsor_receiver_reserve {
@@ -174,7 +211,7 @@ impl Policy {
 
     /// Channel reserve(s) deducted from `max_funding_shannons` for an open.
     pub fn required_reserve_shannons(&self) -> u64 {
-        if self.sponsor_receiver_reserve {
+        if self.sponsor_receiver_reserve || self.self_funded_reserve {
             CELL_RESERVE_SHANNONS.saturating_mul(2)
         } else {
             CELL_RESERVE_SHANNONS
@@ -321,6 +358,9 @@ mod tests {
             sponsor_receiver_reserve: false,
             sponsor_allowed_peers: Vec::new(),
             sponsor_max_total_ckb_shannons: None,
+            self_funded_reserve: false,
+            preimage_timeout_seconds: None,
+            max_inflight_opens_per_ip: None,
         }
     }
 
@@ -425,6 +465,61 @@ mod tests {
         assert_eq!(
             valid.receiver_max_amount_shannons(),
             valid.max_funding_shannons - 2 * CELL_RESERVE_SHANNONS
+        );
+    }
+
+    #[test]
+    fn self_funded_reserve_policy_needs_no_allowlist_and_validates_bounds() {
+        let valid = Policy {
+            self_funded_reserve: true,
+            min_amount_shannons: 110 * SHANNONS_PER_CKB,
+            max_funding_shannons: 400 * SHANNONS_PER_CKB,
+            preimage_timeout_seconds: Some(15),
+            max_inflight_opens_per_ip: Some(2),
+            ..shipped_amounts()
+        };
+        valid.validate().expect("valid self-funded reserve policy");
+        assert_eq!(valid.required_reserve_shannons(), 2 * CELL_RESERVE_SHANNONS);
+
+        assert_eq!(
+            Policy {
+                self_funded_reserve: true,
+                min_amount_shannons: CELL_RESERVE_SHANNONS,
+                max_funding_shannons: 300 * SHANNONS_PER_CKB,
+                ..shipped_amounts()
+            }
+            .validate()
+            .unwrap_err(),
+            PolicyError::SelfFundedMinimum
+        );
+        assert_eq!(
+            Policy {
+                self_funded_reserve: true,
+                min_amount_shannons: 110 * SHANNONS_PER_CKB,
+                max_funding_shannons: 2 * CELL_RESERVE_SHANNONS,
+                ..shipped_amounts()
+            }
+            .validate()
+            .unwrap_err(),
+            PolicyError::SelfFundedFunding
+        );
+        assert_eq!(
+            Policy {
+                preimage_timeout_seconds: Some(0),
+                ..shipped_amounts()
+            }
+            .validate()
+            .unwrap_err(),
+            PolicyError::PreimageTimeout
+        );
+        assert_eq!(
+            Policy {
+                max_inflight_opens_per_ip: Some(0),
+                ..shipped_amounts()
+            }
+            .validate()
+            .unwrap_err(),
+            PolicyError::MaxInflightOpensPerIp
         );
     }
 }

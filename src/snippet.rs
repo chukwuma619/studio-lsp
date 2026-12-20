@@ -143,7 +143,7 @@ fn peer_id_bytes(pubkey: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::{Policy, CELL_RESERVE_SHANNONS};
+    use crate::policy::Policy;
     use serde::Deserialize;
 
     #[derive(Deserialize)]
@@ -195,7 +195,7 @@ mod tests {
         );
         let max_amount: u64 = parsed.max_amount_shannons.parse().unwrap();
         assert_eq!(
-            max_amount + CELL_RESERVE_SHANNONS,
+            max_amount + policy.required_reserve_shannons(),
             policy.max_funding_shannons
         );
     }
