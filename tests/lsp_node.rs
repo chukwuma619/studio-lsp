@@ -91,6 +91,7 @@ fn sponsored_policy_validates_with_fnn_config() {
     let pk = secp256k1::PublicKey::from_secret_key(SECP256K1, &secret);
     let peer_hex = hex::encode(pk.serialize());
     let mut policy = Policy::from_toml(include_str!("../policy/testnet.toml")).expect("policy");
+    policy.self_funded_reserve = false;
     policy.sponsor_receiver_reserve = true;
     policy.sponsor_allowed_peers = vec![peer_hex];
     policy.sponsor_max_total_ckb_shannons = Some(50_000_000_000);
@@ -119,45 +120,30 @@ async fn shipped_policy_holds_for_a_normal_fiber_wallet() {
     let (payer, mut lsp, mut wallet) = connect_payer_and_wallet(config, &policy).await;
 
     let below_min = u128::from(policy.min_amount_shannons) - 1;
-    let too_small = invoice(&wallet, below_min).await;
-    let rejected = payer
-        .send_payment(payment(
-            &too_small,
-            u128::from(policy.open_fee_shannons) * 2,
-        ))
+    let err = try_invoice(&wallet, below_min)
         .await
-        .expect("payment was submitted");
-    payer.wait_until_failed(rejected.payment_hash).await;
+        .expect_err("a payment under the policy minimum must be rejected");
+    assert!(
+        err.contains("below the JIT minimum"),
+        "unexpected below-min invoice error: {err}"
+    );
     assert!(
         channels_with(&wallet, lsp.pubkey).is_empty(),
         "a payment under the policy minimum must not open a channel"
     );
 
     let quoted = invoice(&wallet, u128::from(policy.min_amount_shannons)).await;
-    assert_eq!(
-        quoted.jit_open_fee(),
-        Some(u128::from(policy.open_fee_shannons))
-    );
+    // Receiver-paid open fee omits JitOpenFee so standard Fiber nodes can pay the invoice.
+    assert_eq!(quoted.jit_open_fee(), None);
     assert_eq!(
         quoted.trampoline_route_hint().map(|key| key.serialize()),
         Some(lsp.pubkey.serialize())
     );
-    let fee_refused = payer
-        .send_payment(payment(&quoted, 1))
-        .await
-        .expect_err("open fee above the payer cap");
-    assert!(
-        fee_refused.contains("JIT open fee"),
-        "unexpected fee error: {fee_refused}"
-    );
-    assert!(channels_with(&wallet, lsp.pubkey).is_empty());
 
     let amount = u128::from(policy.min_amount_shannons);
+    let open_fee = u128::from(policy.open_fee_shannons);
     let paid = payer
-        .send_payment(payment(
-            &quoted,
-            amount + u128::from(policy.open_fee_shannons),
-        ))
+        .send_payment(payment(&quoted, amount + open_fee))
         .await
         .expect("send the minimum payment");
     let channel_id = wait_for_channel(&mut wallet, lsp.pubkey).await;
@@ -168,7 +154,10 @@ async fn shipped_policy_holds_for_a_normal_fiber_wallet() {
     assert_eq!(state.state, ChannelState::ChannelReady);
     assert!(!state.is_public());
     assert!(!state.is_one_way);
-    assert_eq!(wallet.get_local_balance_from_channel(channel_id), amount);
+    assert_eq!(
+        wallet.get_local_balance_from_channel(channel_id),
+        amount - open_fee
+    );
     assert_eq!(
         wallet.get_remote_balance_from_channel(channel_id),
         u128::from(policy.inbound_cushion_shannons()),
@@ -178,10 +167,7 @@ async fn shipped_policy_holds_for_a_normal_fiber_wallet() {
 
     let again = invoice(&wallet, amount).await;
     let second = payer
-        .send_payment(payment(
-            &again,
-            amount + u128::from(policy.open_fee_shannons),
-        ))
+        .send_payment(payment(&again, amount + open_fee))
         .await
         .expect("send a second payment through the cushion");
     payer.wait_until_success(second.payment_hash).await;
@@ -192,7 +178,7 @@ async fn shipped_policy_holds_for_a_normal_fiber_wallet() {
     );
     assert_eq!(
         wallet.get_local_balance_from_channel(channel_id),
-        amount * 2
+        amount * 2 - open_fee
     );
 }
 
@@ -564,7 +550,10 @@ async fn payer_reaches_the_lsp_through_another_node() {
         .expect("pay through the relay");
     let channel_id = wait_for_channel(&mut wallet, lsp.pubkey).await;
     payer.wait_until_success(paid.payment_hash).await;
-    assert_eq!(wallet.get_local_balance_from_channel(channel_id), amount);
+    assert_eq!(
+        wallet.get_local_balance_from_channel(channel_id),
+        amount - u128::from(policy.open_fee_shannons)
+    );
     assert!(channels_with(&payer, lsp.pubkey).is_empty());
 }
 
@@ -588,7 +577,7 @@ async fn zero_open_fee_still_opens_a_channel() {
     let (payer, lsp, mut wallet) = connect_payer_and_wallet(config, &policy).await;
     let amount = u128::from(policy.min_amount_shannons);
     let incoming = invoice(&wallet, amount).await;
-    assert_eq!(incoming.jit_open_fee(), Some(0));
+    assert_eq!(incoming.jit_open_fee(), None);
     let paid = payer
         .send_payment(payment(&incoming, amount))
         .await
@@ -711,6 +700,7 @@ async fn sponsored_policy_opens_for_zero_ckb_wallet_and_enforces_allowlist_and_b
         max_funding_shannons = {}
         accept_funding_shannons = {}
         max_inflight_opens = 4
+        open_failure_cooldown_seconds = 0
         sponsor_receiver_reserve = true
         sponsor_allowed_peers = ["{}", "{}"]
         sponsor_max_total_ckb_shannons = {}
@@ -881,6 +871,9 @@ fn copy_lsp_config(target: &mut FiberConfig, parsed: &FiberConfig) {
     target.jit_sponsor_receiver_reserve = parsed.jit_sponsor_receiver_reserve;
     target.jit_sponsor_allowed_peers = parsed.jit_sponsor_allowed_peers.clone();
     target.jit_sponsor_max_total_ckb = parsed.jit_sponsor_max_total_ckb;
+    target.jit_self_funded_reserve = parsed.jit_self_funded_reserve;
+    target.jit_preimage_timeout_seconds = parsed.jit_preimage_timeout_seconds;
+    target.jit_max_inflight_opens_per_ip = parsed.jit_max_inflight_opens_per_ip;
     target.auto_accept_channel_ckb_funding_amount = parsed.auto_accept_channel_ckb_funding_amount;
     target.open_channel_auto_accept_min_ckb_funding_amount =
         parsed.open_channel_auto_accept_min_ckb_funding_amount;
@@ -945,7 +938,7 @@ async fn wait_for_registration(wallet: &mut NetworkNode, lsp: &mut NetworkNode) 
         .await;
 }
 
-async fn invoice(wallet: &NetworkNode, amount: u128) -> CkbInvoice {
+async fn try_invoice(wallet: &NetworkNode, amount: u128) -> Result<CkbInvoice, String> {
     let rpc = InvoiceRpcServerImpl::new(
         wallet.store.clone(),
         Some(wallet.network_actor.clone()),
@@ -970,8 +963,12 @@ async fn invoice(wallet: &NetworkNode, amount: u128) -> CkbInvoice {
             },
         )
         .await
-        .expect("new invoice");
-    CkbInvoice::from_str(&result.invoice_address).expect("invoice address")
+        .map_err(|err| err.message().to_string())?;
+    CkbInvoice::from_str(&result.invoice_address).map_err(|err| err.to_string())
+}
+
+async fn invoice(wallet: &NetworkNode, amount: u128) -> CkbInvoice {
+    try_invoice(wallet, amount).await.expect("new invoice")
 }
 
 fn payment(invoice: &CkbInvoice, max_fee_amount: u128) -> SendPaymentCommand {

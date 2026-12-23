@@ -131,6 +131,8 @@ pub enum PolicyError {
     PreimageTimeout,
     #[error("max in-flight opens per IP must be at least 1")]
     MaxInflightOpensPerIp,
+    #[error("self_funded_reserve and sponsor_receiver_reserve cannot both be enabled")]
+    SelfFundedAndSponsorConflict,
 }
 
 impl Policy {
@@ -170,6 +172,9 @@ impl Policy {
             if normalize_compressed_pubkey(raw).is_none() {
                 return Err(PolicyError::InvalidSponsorPeer(raw.clone()));
             }
+        }
+        if self.self_funded_reserve && self.sponsor_receiver_reserve {
+            return Err(PolicyError::SelfFundedAndSponsorConflict);
         }
         if self.self_funded_reserve {
             if self.max_funding_shannons <= 2 * CELL_RESERVE_SHANNONS {
@@ -525,6 +530,23 @@ mod tests {
             .validate()
             .unwrap_err(),
             PolicyError::MaxInflightOpensPerIp
+        );
+        assert_eq!(
+            Policy {
+                self_funded_reserve: true,
+                sponsor_receiver_reserve: true,
+                sponsor_allowed_peers: vec![
+                    "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                        .to_string(),
+                ],
+                sponsor_max_total_ckb_shannons: Some(50 * SHANNONS_PER_CKB),
+                min_amount_shannons: 110 * SHANNONS_PER_CKB,
+                max_funding_shannons: 400 * SHANNONS_PER_CKB,
+                ..shipped_amounts()
+            }
+            .validate()
+            .unwrap_err(),
+            PolicyError::SelfFundedAndSponsorConflict
         );
     }
 }

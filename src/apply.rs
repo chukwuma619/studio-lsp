@@ -573,6 +573,7 @@ fiber:
             secp256k1::PublicKey::from_secret_key(secp256k1::SECP256K1, &secret).serialize(),
         );
         let mut p = policy();
+        p.self_funded_reserve = false;
         p.sponsor_receiver_reserve = true;
         p.sponsor_allowed_peers = vec![format!("0x{}", peer_hex.to_ascii_uppercase())];
         p.sponsor_max_total_ckb_shannons = Some(50_000_000_000);
