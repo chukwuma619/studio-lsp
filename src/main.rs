@@ -1,6 +1,10 @@
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 use clap::{Parser, Subcommand};
 use studio_lsp::apply::{self, ApplyError};
@@ -111,16 +115,7 @@ fn publish(
         .map_err(|error| format!("failed to read {}: {error}", liquidity_json.display()))?;
     let rendered = snippet::merge_liquidity_manifest(&policy, pubkey, multiaddr, &current)
         .map_err(snippet_message)?;
-    let file_name = liquidity_json
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("liquidity.json");
-    let temporary = liquidity_json.with_file_name(format!(".{file_name}.tmp"));
-    fs::write(&temporary, rendered)
-        .map_err(|error| format!("failed to write {}: {error}", temporary.display()))?;
-    fs::rename(&temporary, liquidity_json)
-        .map_err(|error| format!("failed to replace {}: {error}", liquidity_json.display()))?;
-    Ok(())
+    atomic_write_preserving_metadata(liquidity_json, &rendered)
 }
 
 fn load_policy(path: &PathBuf) -> Result<Policy, String> {
@@ -134,21 +129,65 @@ fn apply_policy(policy_path: &PathBuf, config_path: &PathBuf) -> Result<(), Stri
     let raw = fs::read_to_string(config_path)
         .map_err(|error| format!("failed to read {}: {error}", config_path.display()))?;
     let rendered = apply::render(&policy, &raw).map_err(apply_message)?;
-    let file_name = config_path
+    atomic_write_preserving_metadata(config_path, &rendered)
+}
+
+fn atomic_write_preserving_metadata(target: &Path, content: &str) -> Result<(), String> {
+    let dest = if fs::symlink_metadata(target)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        fs::canonicalize(target)
+            .map_err(|error| format!("failed to resolve symlink {}: {error}", target.display()))?
+    } else {
+        target.to_path_buf()
+    };
+    let existing_permissions = fs::metadata(&dest).ok().map(|meta| meta.permissions());
+    let file_name = dest
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("config.yml");
-    let temporary = config_path.with_file_name(format!(".{file_name}.tmp"));
-    fs::write(&temporary, &rendered)
-        .map_err(|error| format!("failed to write {}: {error}", temporary.display()))?;
-    fs::rename(&temporary, config_path)
-        .map_err(|error| format!("failed to replace {}: {error}", config_path.display()))?;
-    Ok(())
+        .unwrap_or("file");
+    let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temporary = dest.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let write_result = (|| -> Result<(), String> {
+        let mut file = options
+            .open(&temporary)
+            .map_err(|error| format!("failed to create {}: {error}", temporary.display()))?;
+        file.write_all(content.as_bytes())
+            .map_err(|error| format!("failed to write {}: {error}", temporary.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("failed to sync {}: {error}", temporary.display()))?;
+        drop(file);
+        if let Some(permissions) = existing_permissions {
+            fs::set_permissions(&temporary, permissions).map_err(|error| {
+                format!(
+                    "failed to preserve permissions on {}: {error}",
+                    temporary.display()
+                )
+            })?;
+        }
+        fs::rename(&temporary, &dest)
+            .map_err(|error| format!("failed to replace {}: {error}", dest.display()))?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    write_result
 }
 
 fn summary(policy: &Policy) -> String {
     let mut text = format!(
-        "Studio LSP on {}\nopen fee: {} shannons\nminimum payment: {} shannons\nmaximum funding: {} shannons\naccept funding: {} shannons\ninbound cushion: {} shannons\nwallet payment cap: {} shannons\nchannels opening at once: {}\nmax inbound peers: {}\nopen failure cooldown: {}s\nsponsor receiver reserve: {}",
+        "{} on {}\nopen fee: {} shannons\nminimum payment: {} shannons\nmaximum funding: {} shannons\naccept funding: {} shannons\ninbound cushion: {} shannons\nwallet payment cap: {} shannons\nchannels opening at once: {}\nmax inbound peers: {}\nopen failure cooldown: {}s\nself-funded reserve: {}\nsponsor receiver reserve: {}",
+        policy.announced_node_name.trim(),
         policy.chain,
         policy.open_fee_shannons,
         policy.min_amount_shannons,
@@ -159,6 +198,7 @@ fn summary(policy: &Policy) -> String {
         policy.max_inflight_opens,
         policy.max_inbound_peers,
         policy.open_failure_cooldown_seconds,
+        policy.self_funded_reserve,
         policy.sponsor_receiver_reserve,
     );
     if policy.sponsor_receiver_reserve {
@@ -184,6 +224,7 @@ fn apply_message(error: ApplyError) -> String {
 
 fn snippet_message(error: SnippetError) -> String {
     match error {
+        SnippetError::InvalidPolicy(message) => message,
         SnippetError::InvalidPubkey => {
             "pubkey must be a compressed secp256k1 public key (66 hex characters)".to_string()
         }
@@ -195,4 +236,57 @@ fn snippet_message(error: SnippetError) -> String {
 fn fail(message: String) -> ExitCode {
     eprintln!("{message}");
     ExitCode::from(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_shows_node_name_and_self_funded_reserve() {
+        let mut policy = Policy::from_toml(include_str!("../policy/testnet.toml")).unwrap();
+        policy.announced_node_name = "My Test LSP".to_string();
+        let text = summary(&policy);
+        assert!(text.starts_with("My Test LSP on testnet\n"), "{text}");
+        assert!(text.contains("\nself-funded reserve: true\n"), "{text}");
+        assert!(text.contains("\nsponsor receiver reserve: false"), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_policy_preserves_0600_mode_and_symlinks_without_temp_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("studio-lsp-perm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let real_config = dir.join("config.yml");
+        fs::write(
+            &real_config,
+            "fiber:\n  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"\n  chain: testnet\n",
+        )
+        .unwrap();
+        fs::set_permissions(&real_config, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let link = dir.join("config-link.yml");
+        std::os::unix::fs::symlink(&real_config, &link).unwrap();
+
+        let policy_path = PathBuf::from("policy/testnet.toml");
+        apply_policy(&policy_path, &link).unwrap();
+
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        let mode = fs::metadata(&real_config).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "expected mode 0600, got {:o}", mode);
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

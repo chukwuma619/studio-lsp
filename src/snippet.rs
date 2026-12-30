@@ -8,6 +8,7 @@ use crate::policy::Policy;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SnippetError {
+    InvalidPolicy(String),
     InvalidPubkey,
     InvalidMultiaddr(String),
     InvalidManifest(String),
@@ -30,12 +31,15 @@ pub fn studio_entry(
     pubkey: &str,
     multiaddr: &str,
 ) -> Result<String, SnippetError> {
+    policy
+        .validate()
+        .map_err(|error| SnippetError::InvalidPolicy(error.to_string()))?;
     let (pubkey, pubkey_bytes) = normalize_pubkey(pubkey).ok_or(SnippetError::InvalidPubkey)?;
     let multiaddr = multiaddr.trim();
     check_multiaddr(multiaddr, &pubkey_bytes).map_err(SnippetError::InvalidMultiaddr)?;
     let entry = StudioEntry {
         mode: "lsp",
-        label: "Studio LSP".to_string(),
+        label: policy.announced_node_name.trim().to_string(),
         pubkey,
         multiaddr: multiaddr.to_string(),
         max_amount_shannons: policy.receiver_max_amount_shannons().to_string(),
@@ -95,29 +99,41 @@ fn check_multiaddr(multiaddr: &str, pubkey: &[u8; 33]) -> Result<(), String> {
     let address: Multiaddr = multiaddr
         .parse()
         .map_err(|_| "multiaddr is not a Fiber multiaddr".to_string())?;
-    let mut host = false;
-    let mut tcp = false;
-    let mut peer_id = None;
-    for protocol in address.iter() {
-        match protocol {
-            Protocol::Ip4(_) | Protocol::Ip6(_) | Protocol::Dns4(_) | Protocol::Dns6(_) => {
-                host = true;
-            }
-            Protocol::Tcp(_) => tcp = true,
-            Protocol::P2P(id) => {
-                if peer_id.is_some() {
-                    return Err("multiaddr must contain one /p2p/ peer id".to_string());
-                }
-                peer_id = Some(id.into_owned());
-            }
-            _ => {}
+    let protocols: Vec<_> = address.iter().collect();
+    if protocols.len() < 3 {
+        return Err("multiaddr must include a host, a tcp port, and a /p2p/ peer id".to_string());
+    }
+    match &protocols[0] {
+        Protocol::Ip4(ip) if !ip.is_unspecified() => {}
+        Protocol::Ip6(ip) if !ip.is_unspecified() => {}
+        Protocol::Dns4(host) | Protocol::Dns6(host) if !host.trim().is_empty() => {}
+        Protocol::Ip4(_) | Protocol::Ip6(_) => {
+            return Err("multiaddr host must be a dialable IP, not 0.0.0.0 or ::".to_string());
+        }
+        _ => {
+            return Err(
+                "multiaddr must start with a host (/ip4, /ip6, /dns4, or /dns6)".to_string(),
+            );
         }
     }
-    if !host || !tcp {
-        return Err("multiaddr must include a host and a tcp port".to_string());
+    match &protocols[1] {
+        Protocol::Tcp(port) if *port != 0 => {}
+        Protocol::Tcp(_) => {
+            return Err("multiaddr tcp port must be non-zero".to_string());
+        }
+        _ => {
+            return Err("multiaddr host must be immediately followed by /tcp/<port>".to_string());
+        }
     }
-    let Some(found) = peer_id else {
-        return Err("multiaddr must include a /p2p/ peer id".to_string());
+    let found = match &protocols[2..] {
+        [Protocol::P2P(id)] => id.as_ref().to_vec(),
+        [Protocol::Ws | Protocol::Wss, Protocol::P2P(id)] => id.as_ref().to_vec(),
+        _ => {
+            return Err(
+                "multiaddr must end with /p2p/<peer_id> (optionally preceded by /ws or /wss)"
+                    .to_string(),
+            );
+        }
     };
     let expected = peer_id_bytes(pubkey);
     if found.as_slice() != expected.as_slice() {
@@ -253,5 +269,47 @@ mod tests {
             }
             other => panic!("expected a multiaddr mismatch, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn uses_policy_node_name_and_validates_policy() {
+        let mut policy = Policy::from_toml(include_str!("../policy/testnet.toml")).unwrap();
+        policy.announced_node_name = "Custom LSP".to_string();
+        let (pubkey, multiaddr) = identity();
+        let raw = studio_entry(&policy, &pubkey, &multiaddr).unwrap();
+        let parsed: Parsed = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.label, "Custom LSP");
+
+        policy.max_inflight_opens = 0;
+        assert!(matches!(
+            studio_entry(&policy, &pubkey, &multiaddr),
+            Err(SnippetError::InvalidPolicy(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_unspecified_ip_zero_port_and_reordered_multiaddrs() {
+        let policy = Policy::from_toml(include_str!("../policy/testnet.toml")).unwrap();
+        let (pubkey, multiaddr) = identity();
+        let peer_id = multiaddr.rsplit('/').next().unwrap();
+
+        for bad in [
+            format!("/ip4/0.0.0.0/tcp/8228/p2p/{peer_id}"),
+            format!("/ip6/::/tcp/8228/p2p/{peer_id}"),
+            format!("/ip4/89.167.51.39/tcp/0/p2p/{peer_id}"),
+            format!("/p2p/{peer_id}/tcp/8228/ip4/89.167.51.39"),
+            format!("/ip4/89.167.51.39/ip4/1.2.3.4/tcp/8228/p2p/{peer_id}"),
+        ] {
+            assert!(
+                matches!(
+                    studio_entry(&policy, &pubkey, &bad),
+                    Err(SnippetError::InvalidMultiaddr(_))
+                ),
+                "expected rejection for {bad}"
+            );
+        }
+
+        let wss = format!("/dns4/lsp.example.com/tcp/443/wss/p2p/{peer_id}");
+        assert!(studio_entry(&policy, &pubkey, &wss).is_ok());
     }
 }

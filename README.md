@@ -2,7 +2,7 @@
 
 Studio LSP is a public Fiber liquidity node. [Fiber Studio](https://www.getfiberstudio.com/) connects to it on startup and writes the receiver settings for you. Any other Fiber node can use the same hosted node: `fnn`, [fiber-wasm](https://github.com/nervosnetwork/fiber/tree/main/crates/fiber-wasm), and [@nervosnetwork/fiber-js](https://www.npmjs.com/package/@nervosnetwork/fiber-js). The node is [fnn](https://github.com/nervosnetwork/fiber). This repository only writes that node's liquidity settings. It does not start a node.
 
-A wallet registers with Studio LSP. When someone pays that wallet and it has no inbound channel, Studio LSP opens a private CKB channel and forwards the payment. A send spends CKB the wallet already holds. Studio LSP accepts that channel and locks `accept_funding_shannons` on its own side, which is what the wallet can later receive on the same channel. A receive with no channel uses a just-in-time open: Studio LSP funds it, up to `max_funding_shannons`, and the sender pays `open_fee_shannons`.
+A wallet registers with Studio LSP. When someone pays that wallet and it has no inbound channel, Studio LSP opens a private CKB channel and forwards the payment. A send spends CKB the wallet already holds. Studio LSP accepts that channel and locks `accept_funding_shannons` on its own side, which is what the wallet can later receive on the same channel. A receive with no channel uses a just-in-time open: Studio LSP funds it, up to `max_funding_shannons`. For funded wallets, the sender pays `open_fee_shannons`; with `self_funded_reserve = true` (enabled on both testnet and mainnet), 0-CKB wallets instead carve the 100 CKB cell reserve and `open_fee_shannons` out of their first incoming payment.
 
 ## Connect your own Fiber node
 
@@ -14,10 +14,10 @@ The hosted node is on **testnet**. Mainnet is not served here.
 | --- | --- |
 | Pubkey | `0323292c86026e71a3a70d2b1ca5a43dee8f1d6bc3deb990c78799eafa2f71fe1e` |
 | Multiaddr | `/ip4/89.167.51.39/tcp/8228/p2p/QmbR399QwPLJTfW8QE3LukD1f5aHZENqw6CkaT2AYhZZZS` |
-| Open fee the sender pays when a receive opens a channel | 10 CKB (`1000000000` shannons) |
-| Smallest payment that may open a channel | 100 CKB |
-| Largest funded balance above the 100 CKB reserve | 9,900 CKB (`990000000000` shannons) |
-| CKB Studio LSP locks when you open a channel to send | 1,000 CKB, once your funding is at least 100 CKB |
+| Open fee (sender-paid for funded wallets; carved out for 0-CKB wallets under `self_funded_reserve`) | 10 CKB (`1000000000` shannons) |
+| Smallest payment that may open a channel | 120 CKB (`12000000000` shannons) |
+| Largest funded balance above the 100 CKB reserve | 900 CKB (`90000000000` shannons) |
+| CKB Studio LSP locks when you open a channel to send | 1,000 CKB, once your funding is at least 200 CKB total (100 CKB reserve + 100 CKB spendable) |
 
 These match the testnet entry in Fiber Studio's `app/shared/liquidity.json`.
 
@@ -28,7 +28,7 @@ fiber:
   chain: testnet
   jit:
     lsp_pubkey: "0323292c86026e71a3a70d2b1ca5a43dee8f1d6bc3deb990c78799eafa2f71fe1e"
-    max_amount: 990000000000
+    max_amount: 90000000000
     max_open_fee: 1000000000
 ```
 
@@ -71,10 +71,10 @@ Amounts are shannons. 1 CKB is 100,000,000 shannons.
 
 | File | Network |
 | --- | --- |
-| `policy/testnet.toml` | testnet, 10 CKB open fee, 100 CKB minimum payment, 10,000 CKB maximum funding, 1,000 CKB on a wallet-funded channel |
-| `policy/mainnet.toml` | mainnet, same fee and minimum, 1,000 CKB maximum funding, 1,000 CKB on a wallet-funded channel |
+| `policy/testnet.toml` | testnet, 10 CKB open fee, 120 CKB minimum payment, 1,000 CKB maximum funding, 1,000 CKB on a wallet-funded channel, 4 inflight opens, `self_funded_reserve = true` |
+| `policy/mainnet.toml` | mainnet, 10 CKB open fee, 120 CKB minimum payment, 1,000 CKB maximum funding, 1,000 CKB on a wallet-funded channel, 4 inflight opens, `self_funded_reserve = true` |
 
-Edit a policy before you fund the node. `max_funding_shannons` is CKB Studio LSP locks on chain. `open_fee_shannons` is what the sender pays when a new channel has to be opened. An explicit fee of 0 charges nothing. Leaving the fee unset makes `fnn` refuse the open.
+Edit a policy before you fund the node. `max_funding_shannons` is CKB Studio LSP locks on chain. `open_fee_shannons` is charged when a new channel has to be opened (paid by the sender for funded wallets, or carved out of the first receive for 0-CKB wallets when `self_funded_reserve = true`). An explicit fee of 0 charges nothing. Leaving the fee unset makes `fnn` refuse the open.
 
 ```bash
 cargo run -- check --policy policy/testnet.toml
@@ -82,7 +82,7 @@ cargo run -- check --policy policy/testnet.toml
 
 ## Run a node
 
-Install `fnn` and create its data directory before you run `apply`. Start `fnn` once with the official config for that network so it writes `config.yml` and the node key, then stop it. `apply` only fills the service settings in that file. It removes wallet settings (`jit.lsp_pubkey`, `jit.max_amount`, `jit.max_open_fee`, and legacy flat `jit_*` keys) if they are present, so this node does not also behave like a Fiber Studio wallet.
+Install `fnn` and create its data directory before you run `apply`. Start `fnn` once with the official config for that network so it writes `config.yml` and the node key, then stop it. `apply` only fills the service settings in that file. It replaces the managed `fiber.jit:` block (removing wallet settings `jit.lsp_pubkey`, `jit.max_amount`, `jit.max_open_fee`, and legacy flat `jit_*` keys) and refuses to overwrite an existing `fiber.jit.udts:` block containing LSP UDT entries (`min_amount`, `max_funding`, or `ckb_capacity`), so this node does not also behave like a Fiber Studio wallet.
 
 ```bash
 cargo run -- apply --policy policy/testnet.toml --fnn-config /path/to/config.yml
@@ -125,7 +125,7 @@ cargo run -- publish \
   --liquidity-json ../fiber-studio/app/shared/liquidity.json
 ```
 
-The payment cap is the funding maximum minus the 100 CKB channel reserve (or 200 CKB when `sponsor_receiver_reserve = true`). The open-fee cap equals the Studio LSP fee, which is the highest fee Fiber Studio will accept from this node.
+The payment cap is the funding maximum minus the 100 CKB channel reserve (or 200 CKB when `sponsor_receiver_reserve = true`). With `self_funded_reserve = true`, the receiver's reserve is carved out of the incoming payment rather than deducted from `max_funding_shannons`. The open-fee cap equals the Studio LSP fee, which is the highest fee Fiber Studio will accept from this node.
 
 Rebuild and ship Fiber Studio after that change. The next time a Fiber Studio node starts, it connects to Studio LSP only, registers for incoming payments, and opens a private channel with the user's CKB when they send.
 

@@ -4,19 +4,19 @@ announced_node_name = "Studio LSP"
 
 # Fee a Fiber Studio wallet pays when Studio LSP opens a channel for an incoming payment.
 # Explicit 0 charges nothing. fnn refuses funded opens when this is missing.
-open_fee_shannons = 200_000_000
+open_fee_shannons = 1_000_000_000
 
-# Smallest payment that may open a channel (must exceed the 100 CKB cell reserve for self-funded carve-out).
-min_amount_shannons = 11_000_000_000
+# Smallest payment that may open a channel (must exceed the 100 CKB cell reserve + open_fee_shannons for self-funded carve-out).
+min_amount_shannons = 12_000_000_000
 
 # Largest amount of CKB Studio LSP will lock into one channel, including the cell reserve.
 # 0 funds nothing.
-max_funding_shannons = 1_000_000_000_000
+max_funding_shannons = 100_000_000_000
 
 # CKB this node locks when a wallet opens a channel. Must be above the 100 CKB reserve.
 accept_funding_shannons = 100_000_000_000
 
-max_inflight_opens = 8
+max_inflight_opens = 4
 
 # Raise inbound peer limit above Fiber's default of 16 so concurrent wallets stay registered.
 max_inbound_peers = 256
@@ -25,6 +25,8 @@ max_inbound_peers = 256
 open_failure_cooldown_seconds = 30
 
 # Pre-broadcast self-funded reserve carve-out (no allowlist required).
+# Mutually exclusive with sponsor_receiver_reserve.
+# Requires min_amount_shannons > 100 CKB + open_fee_shannons and max_funding_shannons > 200 CKB.
 self_funded_reserve = true
 
 # Optional 0-CKB receiver reserve sponsorship (requires allowlist, budget >= 100 CKB, and max_funding > 200 CKB).

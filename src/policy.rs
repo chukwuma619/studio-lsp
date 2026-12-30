@@ -70,7 +70,9 @@ fn default_open_failure_cooldown_seconds() -> u64 {
 pub enum PolicyError {
     #[error("chain must be testnet or mainnet")]
     Chain,
-    #[error("announced node name must be a single line without quotes, hashes, or backslashes")]
+    #[error(
+        "announced node name must be at most 32 bytes on a single line without quotes, hashes, or backslashes"
+    )]
     NodeName,
     #[error(
         "max funding must cover the {CELL_RESERVE_SHANNONS} shannon cell reserve plus a payment"
@@ -122,7 +124,7 @@ impl Policy {
             return Err(PolicyError::Chain);
         }
         let name = self.announced_node_name.trim();
-        if name.is_empty() || name.chars().any(invalid_node_name_char) {
+        if name.is_empty() || name.len() > 32 || name.chars().any(invalid_node_name_char) {
             return Err(PolicyError::NodeName);
         }
         if self.max_inflight_opens == 0 {
@@ -150,6 +152,12 @@ impl Policy {
                 <= CELL_RESERVE_SHANNONS.saturating_add(self.open_fee_shannons)
             {
                 return Err(PolicyError::SelfFundedMinimum);
+            }
+            let min_max_funding = CELL_RESERVE_SHANNONS
+                .saturating_add(self.min_amount_shannons)
+                .saturating_sub(self.open_fee_shannons);
+            if self.max_funding_shannons < min_max_funding {
+                return Err(PolicyError::SelfFundedFunding);
             }
         }
         if self.sponsor_receiver_reserve {
@@ -185,8 +193,11 @@ impl Policy {
     }
 
     /// Channel reserve(s) deducted from `max_funding_shannons` for an open.
+    ///
+    /// Self-funded reserve carves the receiver's reserve out of the incoming payment
+    /// rather than adding a second reserve on top of `max_funding_shannons`.
     pub fn required_reserve_shannons(&self) -> u64 {
-        if self.sponsor_receiver_reserve || self.self_funded_reserve {
+        if self.sponsor_receiver_reserve {
             CELL_RESERVE_SHANNONS.saturating_mul(2)
         } else {
             CELL_RESERVE_SHANNONS
@@ -231,11 +242,17 @@ mod tests {
 
     #[test]
     fn shipped_policies_fund_a_payment_above_the_reserve() {
-        for raw in [
-            include_str!("../policy/testnet.toml"),
-            include_str!("../policy/mainnet.toml"),
-        ] {
-            let policy = Policy::from_toml(raw).expect("shipped policy");
+        let testnet = Policy::from_toml(include_str!("../policy/testnet.toml")).expect("testnet");
+        let mainnet = Policy::from_toml(include_str!("../policy/mainnet.toml")).expect("mainnet");
+        let mut mainnet_as_testnet = mainnet.clone();
+        mainnet_as_testnet.chain = "testnet".to_string();
+        assert_eq!(
+            testnet, mainnet_as_testnet,
+            "testnet.toml and mainnet.toml must match in every setting except chain"
+        );
+        assert!(testnet.self_funded_reserve);
+
+        for policy in [&testnet, &mainnet] {
             assert_eq!(policy.announced_node_name, "Studio LSP");
             assert!(policy.open_fee_shannons > 0);
             assert!(policy.receiver_max_amount_shannons() >= policy.min_amount_shannons);
@@ -436,12 +453,50 @@ mod tests {
     fn self_funded_reserve_policy_needs_no_allowlist_and_validates_bounds() {
         let valid = Policy {
             self_funded_reserve: true,
+            open_fee_shannons: 2 * SHANNONS_PER_CKB,
             min_amount_shannons: 110 * SHANNONS_PER_CKB,
-            max_funding_shannons: 400 * SHANNONS_PER_CKB,
+            max_funding_shannons: 250 * SHANNONS_PER_CKB,
             ..shipped_amounts()
         };
         valid.validate().expect("valid self-funded reserve policy");
-        assert_eq!(valid.required_reserve_shannons(), 2 * CELL_RESERVE_SHANNONS);
+        assert_eq!(valid.required_reserve_shannons(), CELL_RESERVE_SHANNONS);
+        assert_eq!(valid.receiver_max_amount_shannons(), 150 * SHANNONS_PER_CKB);
+
+        let testnet = Policy::from_toml(include_str!("../policy/testnet.toml")).expect("testnet");
+        assert_eq!(
+            testnet.receiver_max_amount_shannons(),
+            900 * SHANNONS_PER_CKB
+        );
+
+        let max_len_name = "a".repeat(32);
+        Policy {
+            announced_node_name: max_len_name,
+            ..shipped_amounts()
+        }
+        .validate()
+        .expect("32-byte name should be allowed");
+        assert_eq!(
+            Policy {
+                announced_node_name: "a".repeat(33),
+                ..shipped_amounts()
+            }
+            .validate()
+            .unwrap_err(),
+            PolicyError::NodeName
+        );
+
+        assert_eq!(
+            Policy {
+                self_funded_reserve: true,
+                open_fee_shannons: 2 * SHANNONS_PER_CKB,
+                min_amount_shannons: 200 * SHANNONS_PER_CKB,
+                max_funding_shannons: 250 * SHANNONS_PER_CKB,
+                ..shipped_amounts()
+            }
+            .validate()
+            .unwrap_err(),
+            PolicyError::SelfFundedFunding
+        );
 
         assert_eq!(
             Policy {
