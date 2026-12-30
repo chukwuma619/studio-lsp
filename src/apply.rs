@@ -1,10 +1,34 @@
-use crate::policy::{
-    Policy, DEFAULT_MAX_INFLIGHT_OPENS_PER_IP, DEFAULT_PREIMAGE_TIMEOUT_SECONDS, SHANNONS_PER_CKB,
-};
+use crate::policy::{Policy, SHANNONS_PER_CKB};
 
-const SERVICE_KEYS: [&str; 18] = [
+const FIBER_SERVICE_KEYS: [&str; 4] = [
     "announced_node_name",
     "max_inbound_peers",
+    "auto_accept_channel_ckb_funding_amount",
+    "open_channel_auto_accept_min_ckb_funding_amount",
+];
+
+const JIT_SERVICE_KEYS: [&str; 11] = [
+    "service_enabled",
+    "open_fee",
+    "min_amount",
+    "max_funding",
+    "inbound_cushion",
+    "max_inflight_opens",
+    "open_failure_cooldown_seconds",
+    "sponsor_receiver_reserve",
+    "sponsor_allowed_peers",
+    "sponsor_max_total_ckb",
+    "self_funded_reserve",
+];
+
+/// Smallest wallet funding this service will accept. Matches Fiber's default of 100 CKB.
+const MIN_WALLET_FUNDING_SHANNONS: u64 = 100 * SHANNONS_PER_CKB;
+
+/// Wallet-side keys inside `fiber.jit:`. A Studio LSP node serves channels; it does not register as a receiver.
+const JIT_RECEIVER_KEYS: [&str; 3] = ["lsp_pubkey", "max_amount", "max_open_fee"];
+
+/// Legacy flat `fiber.jit_*` keys from before Fiber's structured `fiber.jit:` config.
+const LEGACY_FLAT_JIT_KEYS: [&str; 21] = [
     "jit_service_enabled",
     "jit_open_fee",
     "jit_min_amount",
@@ -19,15 +43,14 @@ const SERVICE_KEYS: [&str; 18] = [
     "jit_self_funded_reserve",
     "jit_preimage_timeout_seconds",
     "jit_max_inflight_opens_per_ip",
-    "auto_accept_channel_ckb_funding_amount",
-    "open_channel_auto_accept_min_ckb_funding_amount",
+    "jit_lsp_pubkey",
+    "jit_max_amount",
+    "jit_max_open_fee",
+    "jit_udt_type_script",
+    "jit_udt_min_amount",
+    "jit_udt_max_funding",
+    "jit_udt_ckb_capacity",
 ];
-
-/// Smallest wallet funding this service will accept. Matches Fiber's default of 100 CKB.
-const MIN_WALLET_FUNDING_SHANNONS: u64 = 100 * SHANNONS_PER_CKB;
-
-/// Wallet-side keys. A Studio LSP node serves channels; it does not register as a receiver.
-const RECEIVER_KEYS: [&str; 3] = ["jit_lsp_pubkey", "jit_max_amount", "jit_max_open_fee"];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ApplyError {
@@ -57,13 +80,39 @@ pub fn render(policy: &Policy, config_yaml: &str) -> Result<String, ApplyError> 
     let indent = section_indent(&source, section_start, section_end);
     let owned: Vec<String> = service_lines(policy, &indent);
     let mut stripped = Vec::with_capacity(source.len());
+    let mut skipping_jit_indent: Option<usize> = None;
     let mut skipping_list_indent: Option<usize> = None;
     for (index, line) in source.iter().enumerate() {
         let in_fiber = index > section_start && index < section_end;
         if !in_fiber {
+            skipping_jit_indent = None;
             skipping_list_indent = None;
             stripped.push(line.clone());
             continue;
+        }
+        if let Some(jit_indent) = skipping_jit_indent {
+            let trimmed = line.trim_start();
+            let line_indent = line.len() - trimmed.len();
+            if trimmed.is_empty() {
+                let next_is_child = source[index + 1..section_end].iter().find_map(|next| {
+                    let next_trimmed = next.trim_start();
+                    if next_trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(next.len() - next_trimmed.len() > jit_indent)
+                    }
+                });
+                if next_is_child == Some(true) {
+                    continue;
+                }
+                skipping_jit_indent = None;
+                stripped.push(line.clone());
+                continue;
+            } else if line_indent > jit_indent {
+                continue;
+            } else {
+                skipping_jit_indent = None;
+            }
         }
         if let Some(parent_indent) = skipping_list_indent {
             let trimmed = line.trim_start();
@@ -73,11 +122,15 @@ pub fn render(policy: &Policy, config_yaml: &str) -> Result<String, ApplyError> 
             }
             skipping_list_indent = None;
         }
+        if is_active_key(line, "jit") && is_empty_block_list_header(line) {
+            skipping_jit_indent = Some(line.len() - line.trim_start().len());
+            continue;
+        }
         if is_active_key(line, "jit_sponsor_allowed_peers") && is_empty_block_list_header(line) {
             skipping_list_indent = Some(line.len() - line.trim_start().len());
             continue;
         }
-        if is_owned_key(line) || is_receiver_key(line) {
+        if is_fiber_owned_key(line) || is_legacy_flat_jit_key(line) {
             continue;
         }
         stripped.push(line.clone());
@@ -125,6 +178,7 @@ pub fn render(policy: &Policy, config_yaml: &str) -> Result<String, ApplyError> 
 
 fn service_lines(policy: &Policy, indent: &str) -> Vec<String> {
     let name = yaml_double_quoted(policy.announced_node_name.trim());
+    let jit_indent = format!("{indent}  ");
     let allowed_peers = if policy.sponsor_allowed_peers.is_empty() {
         "[]".to_string()
     } else {
@@ -138,50 +192,35 @@ fn service_lines(policy: &Policy, indent: &str) -> Vec<String> {
     vec![
         format!("{indent}announced_node_name: {name}"),
         format!("{indent}max_inbound_peers: {}", policy.max_inbound_peers),
-        format!("{indent}jit_service_enabled: true"),
-        format!("{indent}jit_open_fee: {}", policy.open_fee_shannons),
-        format!("{indent}jit_min_amount: {}", policy.min_amount_shannons),
-        format!("{indent}jit_max_funding: {}", policy.max_funding_shannons),
+        format!("{indent}jit:"),
+        format!("{jit_indent}service_enabled: true"),
+        format!("{jit_indent}open_fee: {}", policy.open_fee_shannons),
+        format!("{jit_indent}min_amount: {}", policy.min_amount_shannons),
+        format!("{jit_indent}max_funding: {}", policy.max_funding_shannons),
         format!(
-            "{indent}jit_inbound_cushion: {}",
+            "{jit_indent}inbound_cushion: {}",
             policy.inbound_cushion_shannons()
         ),
         format!(
-            "{indent}jit_max_inflight_opens: {}",
+            "{jit_indent}max_inflight_opens: {}",
             policy.max_inflight_opens
         ),
         format!(
-            "{indent}jit_funding_timeout_seconds: {}",
-            policy.funding_timeout_seconds
-        ),
-        format!(
-            "{indent}jit_open_failure_cooldown_seconds: {}",
+            "{jit_indent}open_failure_cooldown_seconds: {}",
             policy.open_failure_cooldown_seconds
         ),
         format!(
-            "{indent}jit_sponsor_receiver_reserve: {}",
+            "{jit_indent}sponsor_receiver_reserve: {}",
             policy.sponsor_receiver_reserve
         ),
-        format!("{indent}jit_sponsor_allowed_peers: {allowed_peers}"),
+        format!("{jit_indent}sponsor_allowed_peers: {allowed_peers}"),
         format!(
-            "{indent}jit_sponsor_max_total_ckb: {}",
+            "{jit_indent}sponsor_max_total_ckb: {}",
             policy.sponsor_max_total_ckb_shannons.unwrap_or(0)
         ),
         format!(
-            "{indent}jit_self_funded_reserve: {}",
+            "{jit_indent}self_funded_reserve: {}",
             policy.self_funded_reserve
-        ),
-        format!(
-            "{indent}jit_preimage_timeout_seconds: {}",
-            policy
-                .preimage_timeout_seconds
-                .unwrap_or(DEFAULT_PREIMAGE_TIMEOUT_SECONDS)
-        ),
-        format!(
-            "{indent}jit_max_inflight_opens_per_ip: {}",
-            policy
-                .max_inflight_opens_per_ip
-                .unwrap_or(DEFAULT_MAX_INFLIGHT_OPENS_PER_IP)
         ),
         format!(
             "{indent}auto_accept_channel_ckb_funding_amount: {}",
@@ -243,6 +282,11 @@ fn fiber_section_bounds(lines: &[String]) -> Result<(usize, usize), ApplyError> 
 
 fn ensure_block_section(lines: &[String], start: usize, end: usize) -> Result<(), ApplyError> {
     for line in &lines[start + 1..end] {
+        if is_inline_jit(line) {
+            return Err(ApplyError::UnsupportedConfig(
+                "jit: must be a block, not an inline map".into(),
+            ));
+        }
         if let Some(key) = buried_managed_key(line) {
             return Err(ApplyError::UnsupportedConfig(format!(
                 "cannot safely edit {key}; keep it as its own line in the fiber: section"
@@ -284,7 +328,7 @@ fn ensure_written(lines: &[String], policy: &Policy) -> Result<(), ApplyError> {
             expected: policy.chain.clone(),
         });
     }
-    for key in SERVICE_KEYS {
+    for key in FIBER_SERVICE_KEYS {
         let count = count_active(lines, start, end, key);
         if count != 1 {
             return Err(ApplyError::UnsupportedConfig(format!(
@@ -292,8 +336,40 @@ fn ensure_written(lines: &[String], policy: &Policy) -> Result<(), ApplyError> {
             )));
         }
     }
-    for key in RECEIVER_KEYS {
+    for key in LEGACY_FLAT_JIT_KEYS {
         let count = count_active(lines, start, end, key);
+        if count != 0 {
+            return Err(ApplyError::UnsupportedConfig(format!(
+                "legacy setting {key} is still active"
+            )));
+        }
+    }
+    let jit_starts: Vec<usize> = (start + 1..end)
+        .filter(|&index| is_active_key(&lines[index], "jit"))
+        .collect();
+    let [jit_start] = jit_starts.as_slice() else {
+        return Err(ApplyError::UnsupportedConfig(format!(
+            "expected one jit: block in the fiber: section, found {}",
+            jit_starts.len()
+        )));
+    };
+    let jit_indent = lines[*jit_start].len() - lines[*jit_start].trim_start().len();
+    let jit_end = (jit_start + 1..end)
+        .find(|&index| {
+            let trimmed = lines[index].trim_start();
+            !trimmed.is_empty() && (lines[index].len() - trimmed.len()) <= jit_indent
+        })
+        .unwrap_or(end);
+    for key in JIT_SERVICE_KEYS {
+        let count = count_active(lines, *jit_start, jit_end, key);
+        if count != 1 {
+            return Err(ApplyError::UnsupportedConfig(format!(
+                "expected one {key} line in the fiber.jit: section, found {count}"
+            )));
+        }
+    }
+    for key in JIT_RECEIVER_KEYS {
+        let count = count_active(lines, *jit_start, jit_end, key);
         if count != 0 {
             return Err(ApplyError::UnsupportedConfig(format!(
                 "wallet setting {key} is still active"
@@ -361,12 +437,20 @@ fn is_active_key(line: &str, key: &str) -> bool {
     rest.starts_with(':')
 }
 
-fn is_owned_key(line: &str) -> bool {
-    SERVICE_KEYS.iter().any(|key| is_active_key(line, key))
+fn is_inline_jit(line: &str) -> bool {
+    is_active_key(line, "jit") && !is_empty_block_list_header(line)
 }
 
-fn is_receiver_key(line: &str) -> bool {
-    RECEIVER_KEYS.iter().any(|key| is_active_key(line, key))
+fn is_fiber_owned_key(line: &str) -> bool {
+    FIBER_SERVICE_KEYS
+        .iter()
+        .any(|key| is_active_key(line, key))
+}
+
+fn is_legacy_flat_jit_key(line: &str) -> bool {
+    LEGACY_FLAT_JIT_KEYS
+        .iter()
+        .any(|key| is_active_key(line, key))
 }
 
 fn buried_managed_key(line: &str) -> Option<&'static str> {
@@ -374,9 +458,10 @@ fn buried_managed_key(line: &str) -> Option<&'static str> {
     if code.is_empty() {
         return None;
     }
-    SERVICE_KEYS
+    FIBER_SERVICE_KEYS
         .into_iter()
-        .chain(RECEIVER_KEYS)
+        .chain(std::iter::once("jit"))
+        .chain(LEGACY_FLAT_JIT_KEYS)
         .find(|key| contains_key_token(code, key) && !is_active_key(line, key))
 }
 
@@ -470,36 +555,90 @@ fiber:
   max_inbound_peers: 16
   jit_funding_timeout_seconds: 90
   jit_open_failure_cooldown_seconds: 10
+  jit_preimage_timeout_seconds: 5
+  jit_max_inflight_opens_per_ip: 1
   jit_lsp_pubkey: \"02aa\"
   jit_max_amount: 5
+  jit_max_open_fee: 1
   chain: testnet
 rpc:
   listening_addr: \"127.0.0.1:8227\"
 ";
         let rendered = render(&policy(), input).unwrap();
-        assert!(rendered.contains("announced_node_name: \"Studio LSP\""));
-        assert!(rendered.contains("max_inbound_peers: 256"));
+        assert!(rendered.contains("  announced_node_name: \"Studio LSP\""));
+        assert!(rendered.contains("  max_inbound_peers: 256"));
         assert!(!rendered.contains("max_inbound_peers: 16"));
-        assert!(rendered.contains("jit_service_enabled: true"));
-        assert!(rendered.contains("jit_open_fee: 200000000"));
-        assert!(rendered.contains("jit_min_amount: 11000000000"));
-        assert!(rendered.contains("jit_self_funded_reserve: true"));
-        assert!(rendered.contains("jit_preimage_timeout_seconds: 15"));
-        assert!(rendered.contains("jit_max_inflight_opens_per_ip: 2"));
-        assert!(rendered.contains("jit_max_funding: 1000000000000"));
-        assert!(rendered.contains("jit_inbound_cushion: 90000000000"));
-        assert!(rendered.contains("jit_funding_timeout_seconds: 180"));
-        assert!(!rendered.contains("jit_funding_timeout_seconds: 90"));
-        assert!(rendered.contains("jit_open_failure_cooldown_seconds: 30"));
-        assert!(!rendered.contains("jit_open_failure_cooldown_seconds: 10"));
-        assert!(rendered.contains("auto_accept_channel_ckb_funding_amount: 100000000000"));
-        assert!(rendered.contains("open_channel_auto_accept_min_ckb_funding_amount: 10000000000"));
+        assert!(rendered.contains("  jit:\n    service_enabled: true\n"));
+        assert!(rendered.contains("    open_fee: 200000000"));
+        assert!(rendered.contains("    min_amount: 11000000000"));
+        assert!(rendered.contains("    max_funding: 1000000000000"));
+        assert!(rendered.contains("    inbound_cushion: 90000000000"));
+        assert!(rendered.contains("    max_inflight_opens: 8"));
+        assert!(rendered.contains("    open_failure_cooldown_seconds: 30"));
+        assert!(!rendered.contains("open_failure_cooldown_seconds: 10"));
+        assert!(rendered.contains("    sponsor_receiver_reserve: false"));
+        assert!(rendered.contains("    sponsor_allowed_peers: []"));
+        assert!(rendered.contains("    sponsor_max_total_ckb: 0"));
+        assert!(rendered.contains("    self_funded_reserve: true"));
+        assert!(!rendered.contains("funding_timeout_seconds"));
+        assert!(!rendered.contains("preimage_timeout_seconds"));
+        assert!(!rendered.contains("max_inflight_opens_per_ip"));
+        assert!(rendered.contains("  auto_accept_channel_ckb_funding_amount: 100000000000"));
+        assert!(rendered.contains("  open_channel_auto_accept_min_ckb_funding_amount: 10000000000"));
         assert!(rendered.contains("# jit_service_enabled: false"));
         assert!(!rendered.contains("jit_lsp_pubkey"));
         assert!(!rendered.contains("jit_max_amount"));
+        assert!(!rendered.contains("jit_max_open_fee"));
         assert!(rendered.contains("listening_addr: \"127.0.0.1:8227\""));
         let again = render(&policy(), &rendered).unwrap();
         assert_eq!(rendered, again);
+    }
+
+    #[test]
+    fn strips_nested_jit_wallet_block_and_preserves_following_sections() {
+        let input = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+  jit:
+    lsp_pubkey: \"02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"
+    max_amount: 100000000000
+    max_open_fee: 1000
+
+    udts:
+      - name: RUSD
+        max_amount: 1000000000
+
+  # unrelated comment
+  store_sync_writes: true
+rpc:
+  listening_addr: \"127.0.0.1:8227\"
+";
+        let rendered = render(&policy(), input).unwrap();
+        assert_eq!(rendered.matches("  jit:\n").count(), 1);
+        assert!(!rendered.contains("lsp_pubkey"));
+        assert!(!rendered.contains("max_amount"));
+        assert!(!rendered.contains("max_open_fee"));
+        assert!(!rendered.contains("RUSD"));
+        assert!(rendered.contains("\n\n  # unrelated comment\n  store_sync_writes: true\n"));
+        let again = render(&policy(), &rendered).unwrap();
+        assert_eq!(rendered, again);
+    }
+
+    #[test]
+    fn refuses_an_inline_jit_map() {
+        let input = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+  jit: { service_enabled: false }
+";
+        assert_eq!(
+            render(&policy(), input),
+            Err(ApplyError::UnsupportedConfig(
+                "jit: must be a block, not an inline map".into()
+            ))
+        );
     }
 
     #[test]
@@ -511,8 +650,9 @@ fiber:
   jit_service_enabled:false
 ";
         let rendered = render(&policy(), input).unwrap();
-        assert_eq!(rendered.matches("jit_service_enabled:").count(), 1);
-        assert!(rendered.contains("jit_service_enabled: true"));
+        assert!(!rendered.contains("jit_service_enabled:"));
+        assert_eq!(rendered.matches("    service_enabled:").count(), 1);
+        assert!(rendered.contains("    service_enabled: true"));
     }
 
     #[test]
@@ -578,7 +718,7 @@ fiber:
         p.sponsor_allowed_peers = vec![format!("0x{}", peer_hex.to_ascii_uppercase())];
         p.sponsor_max_total_ckb_shannons = Some(50_000_000_000);
 
-        let input = "\
+        let legacy_input = "\
 fiber:
   listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
   jit_sponsor_receiver_reserve: false
@@ -587,12 +727,29 @@ fiber:
   jit_sponsor_max_total_ckb: 10
   chain: testnet
 ";
-        let rendered = render(&p, input).unwrap();
-        assert!(rendered.contains("jit_sponsor_receiver_reserve: true"));
-        assert!(rendered.contains(&format!("jit_sponsor_allowed_peers: [\"{peer_hex}\"]")));
-        assert!(rendered.contains("jit_sponsor_max_total_ckb: 50000000000"));
+        let rendered = render(&p, legacy_input).unwrap();
+        assert!(rendered.contains("    sponsor_receiver_reserve: true"));
+        assert!(rendered.contains(&format!("    sponsor_allowed_peers: [\"{peer_hex}\"]")));
+        assert!(rendered.contains("    sponsor_max_total_ckb: 50000000000"));
         assert!(!rendered.contains("02aaaa"));
         let again = render(&p, &rendered).unwrap();
         assert_eq!(rendered, again);
+
+        let nested_input = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  jit:
+    sponsor_receiver_reserve: false
+    sponsor_allowed_peers:
+      - \"02bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"
+    sponsor_max_total_ckb: 10
+  chain: testnet
+";
+        let rendered_nested = render(&p, nested_input).unwrap();
+        assert!(rendered_nested.contains("    sponsor_receiver_reserve: true"));
+        assert!(rendered_nested.contains(&format!("    sponsor_allowed_peers: [\"{peer_hex}\"]")));
+        assert!(rendered_nested.contains("    sponsor_max_total_ckb: 50000000000"));
+        assert!(!rendered_nested.contains("02bbbb"));
+        assert_eq!(rendered_nested, render(&p, &rendered_nested).unwrap());
     }
 }

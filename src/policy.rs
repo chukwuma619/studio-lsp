@@ -10,17 +10,8 @@ pub const CELL_RESERVE_SHANNONS: u64 = 100 * SHANNONS_PER_CKB;
 /// Default inbound peer cap for a public LSP so wallet registrations are not evicted early.
 pub const DEFAULT_MAX_INBOUND_PEERS: usize = 256;
 
-/// Default JIT funding negotiation timeout in seconds (matches Fiber's default).
-pub const DEFAULT_FUNDING_TIMEOUT_SECONDS: u64 = 180;
-
 /// Default cooldown after a failed or aborted JIT channel open in seconds (matches Fiber's default).
 pub const DEFAULT_OPEN_FAILURE_COOLDOWN_SECONDS: u64 = 30;
-
-/// Default timeout waiting for receiver preimage on a pre-broadcast JIT channel (seconds).
-pub const DEFAULT_PREIMAGE_TIMEOUT_SECONDS: u64 = 15;
-
-/// Default per-IP limit for concurrent in-flight JIT channel opens.
-pub const DEFAULT_MAX_INFLIGHT_OPENS_PER_IP: usize = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,8 +27,6 @@ pub struct Policy {
     pub max_inflight_opens: usize,
     #[serde(default = "default_max_inbound_peers")]
     pub max_inbound_peers: usize,
-    #[serde(default = "default_funding_timeout_seconds")]
-    pub funding_timeout_seconds: u64,
     #[serde(default = "default_open_failure_cooldown_seconds")]
     pub open_failure_cooldown_seconds: u64,
     #[serde(default)]
@@ -48,10 +37,6 @@ pub struct Policy {
     pub sponsor_max_total_ckb_shannons: Option<u64>,
     #[serde(default)]
     pub self_funded_reserve: bool,
-    #[serde(default)]
-    pub preimage_timeout_seconds: Option<u64>,
-    #[serde(default)]
-    pub max_inflight_opens_per_ip: Option<usize>,
 }
 
 fn default_node_name() -> String {
@@ -75,10 +60,6 @@ fn default_inflight_opens() -> usize {
 
 fn default_max_inbound_peers() -> usize {
     DEFAULT_MAX_INBOUND_PEERS
-}
-
-fn default_funding_timeout_seconds() -> u64 {
-    DEFAULT_FUNDING_TIMEOUT_SECONDS
 }
 
 fn default_open_failure_cooldown_seconds() -> u64 {
@@ -106,8 +87,6 @@ pub enum PolicyError {
     Inflight,
     #[error("max inbound peers must be at least 1")]
     MaxInboundPeers,
-    #[error("funding timeout must be at least 1 second")]
-    FundingTimeout,
     #[error("accept funding must leave spendable inbound above the cell reserve, and fit under max funding")]
     AcceptFunding,
     #[error("sponsor_receiver_reserve requires a non-empty sponsor_allowed_peers list")]
@@ -127,10 +106,6 @@ pub enum PolicyError {
         "self_funded_reserve requires min_amount_shannons > channel reserve + open_fee_shannons"
     )]
     SelfFundedMinimum,
-    #[error("preimage timeout must be at least 1 second")]
-    PreimageTimeout,
-    #[error("max in-flight opens per IP must be at least 1")]
-    MaxInflightOpensPerIp,
     #[error("self_funded_reserve and sponsor_receiver_reserve cannot both be enabled")]
     SelfFundedAndSponsorConflict,
 }
@@ -155,15 +130,6 @@ impl Policy {
         }
         if self.max_inbound_peers == 0 {
             return Err(PolicyError::MaxInboundPeers);
-        }
-        if self.funding_timeout_seconds == 0 {
-            return Err(PolicyError::FundingTimeout);
-        }
-        if self.preimage_timeout_seconds == Some(0) {
-            return Err(PolicyError::PreimageTimeout);
-        }
-        if self.max_inflight_opens_per_ip == Some(0) {
-            return Err(PolicyError::MaxInflightOpensPerIp);
         }
         if self.max_funding_shannons <= CELL_RESERVE_SHANNONS {
             return Err(PolicyError::Funding);
@@ -362,19 +328,16 @@ mod tests {
             accept_funding_shannons: 20_000_000_000,
             max_inflight_opens: 8,
             max_inbound_peers: DEFAULT_MAX_INBOUND_PEERS,
-            funding_timeout_seconds: DEFAULT_FUNDING_TIMEOUT_SECONDS,
             open_failure_cooldown_seconds: DEFAULT_OPEN_FAILURE_COOLDOWN_SECONDS,
             sponsor_receiver_reserve: false,
             sponsor_allowed_peers: Vec::new(),
             sponsor_max_total_ckb_shannons: None,
             self_funded_reserve: false,
-            preimage_timeout_seconds: None,
-            max_inflight_opens_per_ip: None,
         }
     }
 
     #[test]
-    fn rejects_zero_max_inbound_peers_or_funding_timeout_and_allows_zero_cooldown() {
+    fn rejects_zero_max_inbound_peers_and_allows_zero_cooldown() {
         let err_inbound = Policy {
             max_inbound_peers: 0,
             ..shipped_amounts()
@@ -382,14 +345,6 @@ mod tests {
         .validate()
         .unwrap_err();
         assert_eq!(err_inbound, PolicyError::MaxInboundPeers);
-
-        let err_timeout = Policy {
-            funding_timeout_seconds: 0,
-            ..shipped_amounts()
-        }
-        .validate()
-        .unwrap_err();
-        assert_eq!(err_timeout, PolicyError::FundingTimeout);
 
         Policy {
             open_failure_cooldown_seconds: 0,
@@ -483,8 +438,6 @@ mod tests {
             self_funded_reserve: true,
             min_amount_shannons: 110 * SHANNONS_PER_CKB,
             max_funding_shannons: 400 * SHANNONS_PER_CKB,
-            preimage_timeout_seconds: Some(15),
-            max_inflight_opens_per_ip: Some(2),
             ..shipped_amounts()
         };
         valid.validate().expect("valid self-funded reserve policy");
@@ -512,24 +465,6 @@ mod tests {
             .validate()
             .unwrap_err(),
             PolicyError::SelfFundedFunding
-        );
-        assert_eq!(
-            Policy {
-                preimage_timeout_seconds: Some(0),
-                ..shipped_amounts()
-            }
-            .validate()
-            .unwrap_err(),
-            PolicyError::PreimageTimeout
-        );
-        assert_eq!(
-            Policy {
-                max_inflight_opens_per_ip: Some(0),
-                ..shipped_amounts()
-            }
-            .validate()
-            .unwrap_err(),
-            PolicyError::MaxInflightOpensPerIp
         );
         assert_eq!(
             Policy {

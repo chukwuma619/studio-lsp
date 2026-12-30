@@ -2,7 +2,7 @@
 
 Studio LSP is one public Fiber node. Fiber Studio wallets stay on users' machines. You lock CKB so those wallets can receive. Each user locks their own CKB when they want to send.
 
-Install `fnn` from the pinned public Fiber commit [`f07558450a162847d7e7ff547ccfb004216b7354`](https://github.com/chukwuma619/fiber/commit/f07558450a162847d7e7ff547ccfb004216b7354) (`https://github.com/chukwuma619/fiber.git`, tag `v0.11.0-rc3-jit.6`, branch `feat/jit-channel`, rebased on `nervosnetwork/fiber` `develop` at `ee646fd5`) before you run Studio LSP. Studio LSP, `fiber-ffi`, the gateway, the watchtower node, and the test payer all pin this commit and take upgrades from `develop` only explicitly after re-running the tests. Studio LSP only edits that node's `config.yml`. It does not start `fnn`. The `fnn` you install has to understand `jit_inbound_cushion`.
+Install `fnn` from the pinned public Fiber commit [`bfd88390878c85a92248117182d77c1f9d8eb1e9`](https://github.com/chukwuma619/fiber/commit/bfd88390878c85a92248117182d77c1f9d8eb1e9) (`https://github.com/chukwuma619/fiber.git`, branch `feat/jit-channel`) before you run Studio LSP. Studio LSP, `fiber-ffi`, the gateway, the watchtower node, and the test payer all pin this commit and take upgrades from `develop` only explicitly after re-running the tests. Studio LSP only edits that node's `config.yml`. It does not start `fnn`. The `fnn` you install has to understand the structured `fiber.jit:` block (including `jit.inbound_cushion`).
 
 Amounts below are the shipped policies. 1 CKB is 100,000,000 shannons.
 
@@ -39,7 +39,7 @@ fiber:
     - "/dns4/lsp.example.com/tcp/8228"
 ```
 
-`apply` removes `jit_lsp_pubkey`, `jit_max_amount`, and `jit_max_open_fee` if they are present. This node serves channels. It does not also register as a wallet. It also sets `max_inbound_peers` (`256` by default, above Fiber's default of `16`) so concurrent no-channel wallets are not evicted before opening a channel. Uncomment `store_sync_writes: true` in `fiber:` on production nodes that hold others' funds.
+`apply` removes `jit.lsp_pubkey`, `jit.max_amount`, `jit.max_open_fee`, and legacy flat `jit_*` keys if they are present. This node serves channels. It does not also register as a wallet. It also sets `max_inbound_peers` (`256` by default, above Fiber's default of `16`) so concurrent no-channel wallets are not evicted before opening a channel. Uncomment `store_sync_writes: true` in `fiber:` on production nodes that hold others' funds.
 
 To sponsor 0-CKB receivers' 100 CKB channel reserves (such as mobile wallets before on-chain funding), uncomment `sponsor_receiver_reserve`, `sponsor_allowed_peers`, and `sponsor_max_total_ckb_shannons` in `policy/testnet.toml` or `policy/mainnet.toml` before running `apply` and `check`. Sponsorship deducts both 100 CKB reserves from `max_funding_shannons` (requiring `max_funding_shannons > 200 CKB` plus a payment), requires `sponsor_max_total_ckb_shannons >= 100 CKB`, is limited to once per peer, and persists cumulative sponsored spend across restarts.
 
@@ -104,7 +104,7 @@ Rebuild Fiber Studio and ship that build. `liquidity.json` is compiled into the 
 
 Wallets still learn the public graph from Fiber bootnodes. Payment channels go through Studio LSP.
 
-The same pubkey and multiaddr are how a Fiber node outside Fiber Studio connects. `fnn`, fiber-wasm, and fiber-js set `jit_lsp_pubkey`, `jit_max_amount`, and `jit_max_open_fee`, then dial this node. Fiber Studio writes those for its own wallets. The current testnet values and the dial commands are in [README.md](README.md). When you move the node, update that section along with `liquidity.json`.
+The same pubkey and multiaddr are how a Fiber node outside Fiber Studio connects. `fnn`, fiber-wasm, and fiber-js set `jit.lsp_pubkey`, `jit.max_amount`, and `jit.max_open_fee` under `fiber.jit:`, then dial this node. Fiber Studio writes those for its own wallets. The current testnet values and the dial commands are in [README.md](README.md). When you move the node, update that section along with `liquidity.json`.
 
 ## 6. Check a wallet
 
@@ -120,6 +120,6 @@ Keep the process up. A stopped node cannot open receive channels.
 
 Watch the CKB balance. When it drops near one `max_funding_shannons`, fund it again before the next receive.
 
-`max_inflight_opens` is how many channels may be waiting for confirmation at once (8 on testnet, 4 on mainnet). Extra receives wait or fail until one of those confirms. `funding_timeout_seconds` (default 180s) caps stalled funding negotiation and `open_failure_cooldown_seconds` (default 30s) rate-limits repeated opens to a failing peer.
+`max_inflight_opens` is how many channels may be waiting for confirmation at once (8 on testnet, 4 on mainnet). Extra receives wait or fail until one of those confirms. Funding negotiation timeout uses `fnn`'s built-in 180s default, and `open_failure_cooldown_seconds` (default 30s) rate-limits repeated opens to a failing peer.
 
 To change fees or caps, edit the policy, run `apply` again, restart `fnn`, then `publish` and ship a new Fiber Studio build so wallets pick up the new caps.

@@ -62,13 +62,10 @@ fn shipped_policies_become_fnn_configs() {
         assert_eq!(config.jit_max_inflight_opens(), policy.max_inflight_opens);
         assert_eq!(config.max_inbound_peers(), policy.max_inbound_peers);
         assert_eq!(
-            config.jit_funding_timeout_seconds(),
-            policy.funding_timeout_seconds
-        );
-        assert_eq!(
             config.jit_open_failure_cooldown_seconds(),
             policy.open_failure_cooldown_seconds
         );
+        assert_eq!(config.jit_self_funded_reserve(), policy.self_funded_reserve);
         assert_eq!(
             config.auto_accept_channel_ckb_funding_amount(),
             policy.accept_funding_shannons
@@ -675,9 +672,9 @@ async fn sponsored_policy_opens_for_zero_ckb_wallet_and_enforces_allowlist_and_b
                 .node_name(Some(name.to_string()))
                 .mock_chain_actor_middleware(Box::new(middleware))
                 .fiber_config_updater(move |config| {
-                    config.jit_lsp_pubkey = Some(pubkey_hex);
-                    config.jit_max_amount = Some(u128::from(payment_cap));
-                    config.jit_max_open_fee = Some(1_000);
+                    config.jit.lsp_pubkey = Some(pubkey_hex);
+                    config.jit.max_amount = Some(u128::from(payment_cap));
+                    config.jit.max_open_fee = Some(1_000);
                 })
                 .build(),
         )
@@ -794,7 +791,14 @@ async fn sponsored_policy_opens_for_zero_ckb_wallet_and_enforces_allowlist_and_b
 fn applied_config(policy_toml: &str, template: &str) -> (Policy, FiberConfig) {
     let policy = Policy::from_toml(policy_toml).expect("policy");
     let rendered = apply::render(&policy, &plant_wallet_keys(template)).expect("apply");
-    for key in ["jit_lsp_pubkey", "jit_max_amount", "jit_max_open_fee"] {
+    for key in [
+        "jit_lsp_pubkey",
+        "jit_max_amount",
+        "jit_max_open_fee",
+        "lsp_pubkey",
+        "max_amount",
+        "max_open_fee",
+    ] {
         assert!(
             !active_setting(rendered.as_str(), key),
             "{key} is still an active setting"
@@ -803,6 +807,29 @@ fn applied_config(policy_toml: &str, template: &str) -> (Policy, FiberConfig) {
     let config = parse_fiber(&rendered);
     config.validate().expect("fnn accepts the applied config");
     (policy, config)
+}
+
+#[test]
+fn strips_nested_jit_wallet_block_before_parsing_fnn_config() {
+    let policy = Policy::from_toml(include_str!("../policy/testnet.toml")).expect("policy");
+    let planted = TESTNET_TEMPLATE.replacen(
+        "\n  chain:",
+        "\n  jit:\n    lsp_pubkey: \"02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    max_amount: 1\n    max_open_fee: 1\n  chain:",
+        1,
+    );
+    let rendered = apply::render(&policy, &planted).expect("apply");
+    for key in ["lsp_pubkey", "max_amount", "max_open_fee"] {
+        assert!(
+            !active_setting(rendered.as_str(), key),
+            "{key} is still an active setting"
+        );
+    }
+    let config = parse_fiber(&rendered);
+    config.validate().expect("fnn accepts the applied config");
+    assert!(config.jit_lsp_pubkey().is_none());
+    assert!(config.jit_max_amount().is_none());
+    assert!(config.jit_max_open_fee().is_none());
+    assert!(config.jit_service_enabled());
 }
 
 fn plant_wallet_keys(template: &str) -> String {
@@ -860,20 +887,7 @@ fn is_top_level_key(line: &str) -> bool {
 }
 
 fn copy_lsp_config(target: &mut FiberConfig, parsed: &FiberConfig) {
-    target.jit_service_enabled = parsed.jit_service_enabled;
-    target.jit_open_fee = parsed.jit_open_fee;
-    target.jit_min_amount = parsed.jit_min_amount;
-    target.jit_max_funding = parsed.jit_max_funding;
-    target.jit_inbound_cushion = parsed.jit_inbound_cushion;
-    target.jit_max_inflight_opens = parsed.jit_max_inflight_opens;
-    target.jit_funding_timeout_seconds = parsed.jit_funding_timeout_seconds;
-    target.jit_open_failure_cooldown_seconds = parsed.jit_open_failure_cooldown_seconds;
-    target.jit_sponsor_receiver_reserve = parsed.jit_sponsor_receiver_reserve;
-    target.jit_sponsor_allowed_peers = parsed.jit_sponsor_allowed_peers.clone();
-    target.jit_sponsor_max_total_ckb = parsed.jit_sponsor_max_total_ckb;
-    target.jit_self_funded_reserve = parsed.jit_self_funded_reserve;
-    target.jit_preimage_timeout_seconds = parsed.jit_preimage_timeout_seconds;
-    target.jit_max_inflight_opens_per_ip = parsed.jit_max_inflight_opens_per_ip;
+    target.jit = parsed.jit.clone();
     target.auto_accept_channel_ckb_funding_amount = parsed.auto_accept_channel_ckb_funding_amount;
     target.open_channel_auto_accept_min_ckb_funding_amount =
         parsed.open_channel_auto_accept_min_ckb_funding_amount;
@@ -899,9 +913,9 @@ async fn start_wallet(lsp: &NetworkNode, policy: &Policy) -> NetworkNode {
         NetworkNodeConfigBuilder::new()
             .node_name(Some("fiber-wallet".to_string()))
             .fiber_config_updater(move |config| {
-                config.jit_lsp_pubkey = Some(pubkey);
-                config.jit_max_amount = Some(max_amount);
-                config.jit_max_open_fee = Some(max_fee);
+                config.jit.lsp_pubkey = Some(pubkey);
+                config.jit.max_amount = Some(max_amount);
+                config.jit.max_open_fee = Some(max_fee);
             })
             .build(),
     )

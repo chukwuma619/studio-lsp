@@ -12,8 +12,7 @@ max_inflight_opens = 4
 # Raise inbound peer limit above Fiber's default of 16 so concurrent wallets stay registered.
 max_inbound_peers = 256
 
-# Seconds to wait for JIT funding negotiation and cooldown after a failed open (0 disables cooldown).
-funding_timeout_seconds = 180
+# Cooldown in seconds after a failed or aborted JIT channel open (0 disables cooldown).
 open_failure_cooldown_seconds = 30
 
 # Optional 0-CKB receiver reserve sponsorship (requires allowlist, budget >= 100 CKB, and max_funding > 200 CKB).

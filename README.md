@@ -21,17 +21,18 @@ The hosted node is on **testnet**. Mainnet is not served here.
 
 These match the testnet entry in Fiber Studio's `app/shared/liquidity.json`.
 
-On a testnet `config.yml`, set the receiver keys and leave the liquidity-node keys (`jit_service_enabled`, `jit_open_fee`, `jit_max_funding`, and the rest) unset. Those belong on Studio LSP, not on your node. Restart after editing.
+On a testnet `config.yml`, set the receiver keys under `fiber.jit:` and leave the liquidity-node keys (`service_enabled`, `open_fee`, `max_funding`, and the rest) unset. Those belong on Studio LSP, not on your node. Restart after editing.
 
 ```yaml
 fiber:
   chain: testnet
-  jit_lsp_pubkey: "0323292c86026e71a3a70d2b1ca5a43dee8f1d6bc3deb990c78799eafa2f71fe1e"
-  jit_max_amount: 990000000000
-  jit_max_open_fee: 1000000000
+  jit:
+    lsp_pubkey: "0323292c86026e71a3a70d2b1ca5a43dee8f1d6bc3deb990c78799eafa2f71fe1e"
+    max_amount: 990000000000
+    max_open_fee: 1000000000
 ```
 
-`jit_max_amount` is the funded balance above the channel reserve and must be strictly positive (`> 0`); leaving it unset or `0` prevents registration and quoting JIT terms. `jit_max_open_fee` is the highest open fee your node will quote. It matches the 10 CKB fee this node charges. With the fee unset, your node accepts only a free open, and a paid receive will not register.
+`jit.max_amount` is the funded balance above the channel reserve and must be strictly positive (`> 0`); leaving it unset or `0` prevents registration and quoting JIT terms. `jit.max_open_fee` is the highest open fee your node will quote. It matches the 10 CKB fee this node charges. With the fee unset, your node accepts only a free open, and a paid receive will not register.
 
 Then dial the node and save it so your node redials after a restart:
 
@@ -81,7 +82,7 @@ cargo run -- check --policy policy/testnet.toml
 
 ## Run a node
 
-Install `fnn` and create its data directory before you run `apply`. Start `fnn` once with the official config for that network so it writes `config.yml` and the node key, then stop it. `apply` only fills the service settings in that file. It removes wallet settings (`jit_lsp_pubkey`, `jit_max_amount`, `jit_max_open_fee`) if they are present, so this node does not also behave like a Fiber Studio wallet.
+Install `fnn` and create its data directory before you run `apply`. Start `fnn` once with the official config for that network so it writes `config.yml` and the node key, then stop it. `apply` only fills the service settings in that file. It removes wallet settings (`jit.lsp_pubkey`, `jit.max_amount`, `jit.max_open_fee`, and legacy flat `jit_*` keys) if they are present, so this node does not also behave like a Fiber Studio wallet.
 
 ```bash
 cargo run -- apply --policy policy/testnet.toml --fnn-config /path/to/config.yml
@@ -91,15 +92,17 @@ That writes:
 
 - `announced_node_name: "Studio LSP"`
 - `max_inbound_peers`
-- `jit_service_enabled: true`
-- `jit_open_fee`, `jit_min_amount`, `jit_max_funding`, `jit_inbound_cushion`, `jit_max_inflight_opens`
-- `jit_funding_timeout_seconds`, `jit_open_failure_cooldown_seconds`
-- `jit_sponsor_receiver_reserve`, `jit_sponsor_allowed_peers`, `jit_sponsor_max_total_ckb`
+- `jit:` block with:
+  - `service_enabled: true`
+  - `open_fee`, `min_amount`, `max_funding`, `inbound_cushion`, `max_inflight_opens`
+  - `open_failure_cooldown_seconds`
+  - `sponsor_receiver_reserve`, `sponsor_allowed_peers`, `sponsor_max_total_ckb`
+  - `self_funded_reserve`
 - `auto_accept_channel_ckb_funding_amount` and `open_channel_auto_accept_min_ckb_funding_amount`
 
 Then fund the node's CKB wallet and start `fnn` with that config. The node needs a public listen address in `announced_addrs`. Payments can only open a channel while Studio LSP is online and holds enough CKB under `max_funding_shannons`.
 
-`jit_inbound_cushion` is written for you. It is the spendable part of `accept_funding_shannons`. On a just-in-time receive, Studio LSP locks the payment, the cell reserve, and this cushion, capped by `max_funding_shannons`. After the payment settles, the cushion is still inbound, so the wallet can receive again on that channel.
+`jit.inbound_cushion` is written for you. It is the spendable part of `accept_funding_shannons`. On a just-in-time receive, Studio LSP locks the payment, the cell reserve, and this cushion, capped by `max_funding_shannons`. After the payment settles, the cushion is still inbound, so the wallet can receive again on that channel.
 
 Read the pubkey and listen multiaddr from `fnn` after the first start. The full server setup, funding, and release steps are in [DEPLOY.md](DEPLOY.md).
 
