@@ -130,8 +130,11 @@ async fn shipped_policy_holds_for_a_normal_fiber_wallet() {
     );
 
     let quoted = invoice(&wallet, u128::from(policy.min_amount_shannons)).await;
-    // Receiver-paid open fee omits JitOpenFee so standard Fiber nodes can pay the invoice.
-    assert_eq!(quoted.jit_open_fee(), None);
+    // Funded CKB receivers without self_funded_reserve fall back to payer-paid open_fee.
+    assert_eq!(
+        quoted.jit_open_fee(),
+        Some(u128::from(policy.open_fee_shannons))
+    );
     assert_eq!(
         quoted.trampoline_route_hint().map(|key| key.serialize()),
         Some(lsp.pubkey.serialize())
@@ -151,13 +154,10 @@ async fn shipped_policy_holds_for_a_normal_fiber_wallet() {
     assert_eq!(state.state, ChannelState::ChannelReady);
     assert!(!state.is_public());
     assert!(!state.is_one_way);
-    assert_eq!(
-        wallet.get_local_balance_from_channel(channel_id),
-        amount - open_fee
-    );
+    assert_eq!(wallet.get_local_balance_from_channel(channel_id), amount);
     assert_eq!(
         wallet.get_remote_balance_from_channel(channel_id),
-        u128::from(policy.inbound_cushion_shannons()),
+        u128::from(policy.inbound_cushion_shannons()).min(amount),
         "inbound left for the wallet, lsp reserve {}",
         state.local_reserved_ckb_amount
     );
@@ -175,7 +175,7 @@ async fn shipped_policy_holds_for_a_normal_fiber_wallet() {
     );
     assert_eq!(
         wallet.get_local_balance_from_channel(channel_id),
-        amount * 2 - open_fee
+        amount * 2
     );
 }
 
@@ -547,10 +547,7 @@ async fn payer_reaches_the_lsp_through_another_node() {
         .expect("pay through the relay");
     let channel_id = wait_for_channel(&mut wallet, lsp.pubkey).await;
     payer.wait_until_success(paid.payment_hash).await;
-    assert_eq!(
-        wallet.get_local_balance_from_channel(channel_id),
-        amount - u128::from(policy.open_fee_shannons)
-    );
+    assert_eq!(wallet.get_local_balance_from_channel(channel_id), amount);
     assert!(channels_with(&payer, lsp.pubkey).is_empty());
 }
 
