@@ -420,8 +420,10 @@ async fn unregistered_node_does_not_get_a_channel() {
     let _turn = NODE_TESTS.lock().await;
     init_tracing();
     let (policy, config) = applied_config(include_str!("../policy/testnet.toml"), TESTNET_TEMPLATE);
-    let (payer, mut lsp, _wallet) = connect_payer_and_wallet(config, &policy).await;
+    let (mut payer, mut lsp, _wallet) = connect_payer_and_wallet(config, &policy).await;
+    let payer_channel = channels_with(&payer, lsp.pubkey)[0];
     let mut stranger = NetworkNode::new_with_node_name("stranger").await;
+    sync_channel_funding_tx(&mut payer, payer_channel, &mut [&mut stranger]).await;
     stranger.connect_to(&mut lsp).await;
 
     let preimage = gen_rand_sha256_hash();
@@ -498,24 +500,18 @@ async fn payer_reaches_the_lsp_through_another_node() {
         .expect("relay opens to the lsp");
     let relay_channel = wait_for_channel(&mut relay, lsp.pubkey).await;
     wait_for_channel(&mut lsp, relay.pubkey).await;
-    let funding_outpoint = relay
-        .get_channel_actor_state(relay_channel)
-        .must_get_funding_transaction_outpoint();
-    let funding_tx = relay
-        .get_transaction_view_from_hash(funding_outpoint.tx_hash().into())
-        .await
-        .expect("funding tx");
-    // Each test node has its own chain. The payer can learn the public channel
-    // only after that funding transaction is on its chain.
-    payer.submit_tx(funding_tx).await;
+    // Each test node has its own chain. Peers can accept the public channel
+    // announcement only after that funding transaction is on their chain.
+    sync_channel_funding_tx(&mut relay, relay_channel, &mut [&mut payer, &mut wallet]).await;
 
     payer.connect_to(&mut relay).await;
     open_channel(&mut payer, relay.pubkey, HUGE_CKB_AMOUNT, true, Some(0))
         .await
         .expect("payer opens to the relay");
     accept_channel(&mut relay, payer.pubkey, HUGE_CKB_AMOUNT).await;
-    wait_for_channel(&mut payer, relay.pubkey).await;
+    let payer_channel = wait_for_channel(&mut payer, relay.pubkey).await;
     wait_for_channel(&mut relay, payer.pubkey).await;
+    sync_channel_funding_tx(&mut payer, payer_channel, &mut [&mut lsp, &mut wallet]).await;
 
     let mut seen = 0;
     for _ in 0..30 {
@@ -581,7 +577,13 @@ async fn zero_open_fee_still_opens_a_channel() {
 async fn offline_receiver_does_not_get_a_channel() {
     let _turn = NODE_TESTS.lock().await;
     init_tracing();
-    let (policy, config) = applied_config(include_str!("../policy/testnet.toml"), TESTNET_TEMPLATE);
+    let policy_toml = include_str!("../policy/testnet.toml")
+        .replace("offline_hold_seconds = 60", "offline_hold_seconds = 1");
+    assert!(
+        policy_toml.contains("offline_hold_seconds = 1"),
+        "expected testnet policy to contain offline_hold_seconds = 60"
+    );
+    let (policy, config) = applied_config(&policy_toml, TESTNET_TEMPLATE);
     let (payer, mut lsp, wallet) = connect_payer_and_wallet(config, &policy).await;
     let amount = u128::from(policy.min_amount_shannons);
     let incoming = invoice(&wallet, amount).await;
@@ -727,11 +729,17 @@ async fn sponsored_policy_opens_for_zero_ckb_wallet_and_enforces_allowlist_and_b
     open_channel(&mut payer, lsp.pubkey, HUGE_CKB_AMOUNT, true, Some(0))
         .await
         .expect("payer opens a public channel");
-    wait_for_channel(&mut payer, lsp.pubkey).await;
+    let payer_channel = wait_for_channel(&mut payer, lsp.pubkey).await;
     wait_for_channel(&mut lsp, payer.pubkey).await;
     wait_for_network_graph_update(&payer, 1).await;
     wait_until_node_supports_trampoline_routing(&payer, &lsp).await;
 
+    sync_channel_funding_tx(
+        &mut payer,
+        payer_channel,
+        &mut [&mut stranger, &mut wallet_1, &mut wallet_2],
+    )
+    .await;
     stranger.connect_to(&mut lsp).await;
     wait_for_registration(&mut stranger, &mut lsp).await;
     wallet_1.connect_to(&mut lsp).await;
@@ -816,11 +824,12 @@ async fn shipped_testnet_policy_opens_self_funded_reserve_for_zero_ckb_wallet() 
     open_channel(&mut payer, lsp.pubkey, HUGE_CKB_AMOUNT, true, Some(0))
         .await
         .expect("payer opens a public channel");
-    wait_for_channel(&mut payer, lsp.pubkey).await;
+    let payer_channel = wait_for_channel(&mut payer, lsp.pubkey).await;
     wait_for_channel(&mut lsp, payer.pubkey).await;
     wait_for_network_graph_update(&payer, 1).await;
     wait_until_node_supports_trampoline_routing(&payer, &lsp).await;
 
+    sync_channel_funding_tx(&mut payer, payer_channel, &mut [&mut wallet]).await;
     wallet.connect_to(&mut lsp).await;
     wait_for_registration(&mut wallet, &mut lsp).await;
 
@@ -1052,11 +1061,17 @@ async fn max_inflight_opens_rejects_excess_concurrent_open_and_recovers() {
     open_channel(&mut payer, lsp.pubkey, HUGE_CKB_AMOUNT, true, Some(0))
         .await
         .expect("payer opens a public channel");
-    wait_for_channel(&mut payer, lsp.pubkey).await;
+    let payer_channel = wait_for_channel(&mut payer, lsp.pubkey).await;
     wait_for_channel(&mut lsp, payer.pubkey).await;
     wait_for_network_graph_update(&payer, 1).await;
     wait_until_node_supports_trampoline_routing(&payer, &lsp).await;
 
+    sync_channel_funding_tx(
+        &mut payer,
+        payer_channel,
+        &mut [&mut wallet_1, &mut wallet_2],
+    )
+    .await;
     wallet_1.connect_to(&mut lsp).await;
     wait_for_registration(&mut wallet_1, &mut lsp).await;
     wallet_2.connect_to(&mut lsp).await;
@@ -1178,11 +1193,12 @@ async fn open_failure_cooldown_blocks_immediate_retry() {
     open_channel(&mut payer, lsp.pubkey, HUGE_CKB_AMOUNT, true, Some(0))
         .await
         .expect("payer opens a public channel");
-    wait_for_channel(&mut payer, lsp.pubkey).await;
+    let payer_channel = wait_for_channel(&mut payer, lsp.pubkey).await;
     wait_for_channel(&mut lsp, payer.pubkey).await;
     wait_for_network_graph_update(&payer, 1).await;
     wait_until_node_supports_trampoline_routing(&payer, &lsp).await;
 
+    sync_channel_funding_tx(&mut payer, payer_channel, &mut [&mut wallet]).await;
     wallet.connect_to(&mut lsp).await;
     wait_for_registration(&mut wallet, &mut lsp).await;
 
@@ -1226,7 +1242,7 @@ fn applied_config(policy_toml: &str, template: &str) -> (Policy, FiberConfig) {
     (policy, config)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn shipped_testnet_policy_holds_payment_while_zero_ckb_wallet_is_offline() {
     let _turn = NODE_TESTS.lock().await;
     init_tracing();
@@ -1258,11 +1274,12 @@ async fn shipped_testnet_policy_holds_payment_while_zero_ckb_wallet_is_offline()
     open_channel(&mut payer, lsp.pubkey, HUGE_CKB_AMOUNT, true, Some(0))
         .await
         .expect("payer opens a public channel");
-    wait_for_channel(&mut payer, lsp.pubkey).await;
+    let payer_channel = wait_for_channel(&mut payer, lsp.pubkey).await;
     wait_for_channel(&mut lsp, payer.pubkey).await;
     wait_for_network_graph_update(&payer, 1).await;
     wait_until_node_supports_trampoline_routing(&payer, &lsp).await;
 
+    sync_channel_funding_tx(&mut payer, payer_channel, &mut [&mut wallet]).await;
     wallet.connect_to(&mut lsp).await;
     wait_for_registration(&mut wallet, &mut lsp).await;
 
@@ -1283,6 +1300,7 @@ async fn shipped_testnet_policy_holds_payment_while_zero_ckb_wallet_is_offline()
 
     // Wallet comes back online and re-registers; held payment opens and settles cleanly.
     wallet.start().await;
+    sync_channel_funding_tx(&mut payer, payer_channel, &mut [&mut wallet]).await;
     wallet.connect_to(&mut lsp).await;
     wait_for_registration(&mut wallet, &mut lsp).await;
 
@@ -1409,6 +1427,23 @@ async fn start_wallet(lsp: &NetworkNode, policy: &Policy) -> NetworkNode {
     .await
 }
 
+async fn sync_channel_funding_tx(
+    source: &mut NetworkNode,
+    channel_id: Hash256,
+    targets: &mut [&mut NetworkNode],
+) {
+    let funding_outpoint = source
+        .get_channel_actor_state(channel_id)
+        .must_get_funding_transaction_outpoint();
+    let funding_tx = source
+        .get_transaction_view_from_hash(funding_outpoint.tx_hash().into())
+        .await
+        .expect("public channel funding tx");
+    for target in targets {
+        target.submit_tx(funding_tx.clone()).await;
+    }
+}
+
 async fn connect_payer_and_wallet(
     config: FiberConfig,
     policy: &Policy,
@@ -1421,11 +1456,12 @@ async fn connect_payer_and_wallet(
     open_channel(&mut payer, lsp.pubkey, HUGE_CKB_AMOUNT, true, Some(0))
         .await
         .expect("payer opens a public channel");
-    wait_for_channel(&mut payer, lsp.pubkey).await;
+    let payer_channel = wait_for_channel(&mut payer, lsp.pubkey).await;
     wait_for_channel(&mut lsp, payer.pubkey).await;
     wait_for_network_graph_update(&payer, 1).await;
     wait_until_node_supports_trampoline_routing(&payer, &lsp).await;
 
+    sync_channel_funding_tx(&mut payer, payer_channel, &mut [&mut wallet]).await;
     wallet.connect_to(&mut lsp).await;
     wait_for_registration(&mut wallet, &mut lsp).await;
     (payer, lsp, wallet)
