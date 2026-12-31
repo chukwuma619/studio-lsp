@@ -1,4 +1,4 @@
-use crate::policy::{Policy, CELL_RESERVE_SHANNONS, SHANNONS_PER_CKB};
+use crate::policy::{Policy, CELL_RESERVE_SHANNONS};
 
 const FIBER_SERVICE_KEYS: [&str; 4] = [
     "announced_node_name",
@@ -21,36 +21,8 @@ const JIT_SERVICE_KEYS: [&str; 11] = [
     "self_funded_reserve",
 ];
 
-/// Smallest wallet funding this service will accept. Matches Fiber's default of 100 CKB.
-const MIN_WALLET_FUNDING_SHANNONS: u64 = 100 * SHANNONS_PER_CKB;
-
 /// Wallet-side keys inside `fiber.jit:`. A Studio LSP node serves channels; it does not register as a receiver.
 const JIT_RECEIVER_KEYS: [&str; 3] = ["lsp_pubkey", "max_amount", "max_open_fee"];
-
-/// Legacy flat `fiber.jit_*` keys from before Fiber's structured `fiber.jit:` config.
-const LEGACY_FLAT_JIT_KEYS: [&str; 21] = [
-    "jit_service_enabled",
-    "jit_open_fee",
-    "jit_min_amount",
-    "jit_max_funding",
-    "jit_inbound_cushion",
-    "jit_max_inflight_opens",
-    "jit_funding_timeout_seconds",
-    "jit_open_failure_cooldown_seconds",
-    "jit_sponsor_receiver_reserve",
-    "jit_sponsor_allowed_peers",
-    "jit_sponsor_max_total_ckb",
-    "jit_self_funded_reserve",
-    "jit_preimage_timeout_seconds",
-    "jit_max_inflight_opens_per_ip",
-    "jit_lsp_pubkey",
-    "jit_max_amount",
-    "jit_max_open_fee",
-    "jit_udt_type_script",
-    "jit_udt_min_amount",
-    "jit_udt_max_funding",
-    "jit_udt_ckb_capacity",
-];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ApplyError {
@@ -102,13 +74,15 @@ pub fn render(policy: &Policy, config_yaml: &str) -> Result<String, ApplyError> 
     let mut stripped = Vec::with_capacity(source.len());
     let mut skipping_jit_indent: Option<usize> = None;
     let mut skipping_jit_udts_indent: Option<usize> = None;
-    let mut skipping_list_indent: Option<usize> = None;
+    let mut skipping_jit_udts_flow_depth: isize = 0;
+    let mut skipping_jit_sublist_indent: Option<usize> = None;
     for (index, line) in source.iter().enumerate() {
         let in_fiber = index > section_start && index < section_end;
         if !in_fiber {
             skipping_jit_indent = None;
             skipping_jit_udts_indent = None;
-            skipping_list_indent = None;
+            skipping_jit_udts_flow_depth = 0;
+            skipping_jit_sublist_indent = None;
             stripped.push(line.clone());
             continue;
         }
@@ -123,67 +97,95 @@ pub fn render(policy: &Policy, config_yaml: &str) -> Result<String, ApplyError> 
                 }
                 skipping_jit_indent = None;
                 skipping_jit_udts_indent = None;
+                skipping_jit_udts_flow_depth = 0;
+                skipping_jit_sublist_indent = None;
                 stripped.push(line.clone());
                 continue;
             } else if line_indent > jit_indent {
                 let code = code_portion(line).trim();
                 if let Some(udts_indent) = skipping_jit_udts_indent {
-                    if line_indent <= udts_indent {
+                    let still_in_udts = skipping_jit_udts_flow_depth > 0
+                        || line_indent > udts_indent
+                        || (line_indent == udts_indent && is_yaml_sequence_item(trimmed));
+                    if !still_in_udts {
                         skipping_jit_udts_indent = None;
-                    } else if contains_key_token(code, "min_amount")
-                        || contains_key_token(code, "max_funding")
-                        || contains_key_token(code, "ckb_capacity")
-                    {
-                        return Err(ApplyError::UnsupportedConfig(
-                            "existing fiber.jit.udts config contains LSP UDT entries; \
-                             remove or manage them separately before running apply"
-                                .into(),
-                        ));
+                        skipping_jit_udts_flow_depth = 0;
+                    } else {
+                        if contains_key_token(code, "min_amount")
+                            || contains_key_token(code, "max_funding")
+                            || contains_key_token(code, "ckb_capacity")
+                        {
+                            return Err(ApplyError::UnsupportedConfig(
+                                "existing fiber.jit.udts config contains LSP UDT entries; \
+                                 remove it before running apply and re-add it afterward if needed"
+                                    .into(),
+                            ));
+                        }
+                        if skipping_jit_udts_flow_depth > 0 {
+                            skipping_jit_udts_flow_depth =
+                                (skipping_jit_udts_flow_depth + flow_bracket_delta(code)).max(0);
+                            if skipping_jit_udts_flow_depth == 0 {
+                                skipping_jit_udts_indent = None;
+                            }
+                        }
+                        continue;
                     }
                 }
-                if skipping_jit_udts_indent.is_none() && is_active_key(line, "udts") {
+                if let Some(sublist_indent) = skipping_jit_sublist_indent {
+                    let still_in_sublist = line_indent > sublist_indent
+                        || (line_indent == sublist_indent && is_yaml_sequence_item(trimmed));
+                    if still_in_sublist {
+                        continue;
+                    }
+                    skipping_jit_sublist_indent = None;
+                }
+                if is_active_key(line, "udts") {
+                    if let Some((_, val)) = code.split_once(':') {
+                        if contains_key_token(val, "min_amount")
+                            || contains_key_token(val, "max_funding")
+                            || contains_key_token(val, "ckb_capacity")
+                        {
+                            return Err(ApplyError::UnsupportedConfig(
+                                "existing fiber.jit.udts config contains LSP UDT entries; \
+                                 remove it before running apply and re-add it afterward if needed"
+                                    .into(),
+                            ));
+                        }
+                        let depth = flow_bracket_delta(val).max(0);
+                        skipping_jit_udts_flow_depth = depth;
+                    } else {
+                        skipping_jit_udts_flow_depth = 0;
+                    }
                     skipping_jit_udts_indent = Some(line_indent);
+                    continue;
+                }
+                if let Some((key, _)) = code.split_once(':') {
+                    let key = key.trim();
+                    if key == "sponsor_allowed_peers" {
+                        skipping_jit_sublist_indent = Some(line_indent);
+                        continue;
+                    }
+                    if !JIT_SERVICE_KEYS.contains(&key) && !JIT_RECEIVER_KEYS.contains(&key) {
+                        return Err(ApplyError::UnsupportedConfig(format!(
+                            "existing fiber.jit.{key} is not managed by studio-lsp; \
+                             remove it before running apply and re-add it afterward if needed"
+                        )));
+                    }
                 }
                 continue;
             } else {
                 skipping_jit_indent = None;
                 skipping_jit_udts_indent = None;
+                skipping_jit_udts_flow_depth = 0;
+                skipping_jit_sublist_indent = None;
             }
-        }
-        if let Some(parent_indent) = skipping_list_indent {
-            let trimmed = line.trim_start();
-            let line_indent = line.len() - trimmed.len();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                let next_is_item = next_significant_line(&source, index + 1, section_end)
-                    .is_some_and(|(next_indent, next_trimmed)| {
-                        next_trimmed.starts_with('-') && next_indent >= parent_indent
-                    });
-                if next_is_item {
-                    continue;
-                }
-                skipping_list_indent = None;
-                stripped.push(line.clone());
-                continue;
-            }
-            if trimmed.starts_with('-') && line_indent >= parent_indent {
-                continue;
-            }
-            skipping_list_indent = None;
         }
         if is_direct_child_key(line, fiber_child_indent, "jit") && is_empty_block_list_header(line)
         {
             skipping_jit_indent = Some(line.len() - line.trim_start().len());
             continue;
         }
-        if is_direct_child_key(line, fiber_child_indent, "jit_sponsor_allowed_peers")
-            && is_empty_block_list_header(line)
-        {
-            skipping_list_indent = Some(line.len() - line.trim_start().len());
-            continue;
-        }
-        if is_fiber_owned_key(line, fiber_child_indent)
-            || is_legacy_flat_jit_key(line, fiber_child_indent)
-        {
+        if is_fiber_owned_key(line, fiber_child_indent) {
             if has_multiline_yaml_value(line, &source, index, section_end) {
                 let key = code_portion(line)
                     .trim_start()
@@ -195,6 +197,14 @@ pub fn render(policy: &Policy, config_yaml: &str) -> Result<String, ApplyError> 
                 )));
             }
             continue;
+        }
+        if is_direct_child_key(line, fiber_child_indent, "listening_addr")
+            && has_multiline_yaml_value(line, &source, index, section_end)
+        {
+            return Err(ApplyError::UnsupportedConfig(
+                "cannot safely anchor on multi-line listening_addr; rewrite it on a single line first"
+                    .into(),
+            ));
         }
         stripped.push(line.clone());
     }
@@ -292,7 +302,8 @@ fn service_lines(policy: &Policy, indent: &str) -> Vec<String> {
             policy.accept_funding_shannons
         ),
         format!(
-            "{indent}open_channel_auto_accept_min_ckb_funding_amount: {MIN_WALLET_FUNDING_SHANNONS}"
+            "{indent}open_channel_auto_accept_min_ckb_funding_amount: {}",
+            policy.min_wallet_funding_shannons
         ),
     ]
 }
@@ -310,14 +321,25 @@ fn has_multiline_yaml_value(line: &str, lines: &[String], index: usize, end: usi
     let Some((_, value)) = code.split_once(':') else {
         return false;
     };
+    let key_indent = line.len() - line.trim_start().len();
+    if next_significant_line(lines, index + 1, end)
+        .is_some_and(|(next_indent, _)| next_indent > key_indent)
+    {
+        return true;
+    }
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        let key_indent = line.len() - line.trim_start().len();
-        return next_significant_line(lines, index + 1, end)
-            .is_some_and(|(next_indent, _)| next_indent > key_indent);
+        return false;
     }
     if trimmed.starts_with('|') || trimmed.starts_with('>') {
         return true;
+    }
+    if !(trimmed.starts_with('"')
+        || trimmed.starts_with('\'')
+        || trimmed.starts_with('[')
+        || trimmed.starts_with('{'))
+    {
+        return false;
     }
     let mut bracket_depth: isize = 0;
     let mut brace_depth: isize = 0;
@@ -347,7 +369,7 @@ fn has_multiline_yaml_value(line: &str, lines: &[String], index: usize, end: usi
             }
             Some(_) => unreachable!(),
             None => match ch {
-                b'"' | b'\'' => quote = Some(ch),
+                b'"' | b'\'' if is_quote_start(bytes, i) => quote = Some(ch),
                 b'[' => bracket_depth += 1,
                 b']' => bracket_depth -= 1,
                 b'{' => brace_depth += 1,
@@ -509,14 +531,6 @@ fn ensure_written(lines: &[String], policy: &Policy) -> Result<(), ApplyError> {
             )));
         }
     }
-    for key in LEGACY_FLAT_JIT_KEYS {
-        let count = count_direct_child(lines, start, end, fiber_child_indent, key);
-        if count != 0 {
-            return Err(ApplyError::UnsupportedConfig(format!(
-                "legacy setting {key} is still active"
-            )));
-        }
-    }
     let jit_starts: Vec<usize> = (start + 1..end)
         .filter(|&index| is_direct_child_key(&lines[index], fiber_child_indent, "jit"))
         .collect();
@@ -656,12 +670,6 @@ fn is_fiber_owned_key(line: &str, expected_indent: usize) -> bool {
         .any(|key| is_direct_child_key(line, expected_indent, key))
 }
 
-fn is_legacy_flat_jit_key(line: &str, expected_indent: usize) -> bool {
-    LEGACY_FLAT_JIT_KEYS
-        .iter()
-        .any(|key| is_direct_child_key(line, expected_indent, key))
-}
-
 fn buried_managed_key(line: &str) -> Option<&'static str> {
     let code = code_portion(line);
     if code.is_empty() {
@@ -670,7 +678,6 @@ fn buried_managed_key(line: &str) -> Option<&'static str> {
     FIBER_SERVICE_KEYS
         .into_iter()
         .chain(std::iter::once("jit"))
-        .chain(LEGACY_FLAT_JIT_KEYS)
         .find(|key| contains_key_token(code, key) && !is_active_key(line, key))
 }
 
@@ -679,11 +686,23 @@ fn buried_chain(line: &str) -> bool {
     !code.is_empty() && contains_key_token(code, "chain") && !is_active_key(line, "chain")
 }
 
-/// True when `key` is used as a YAML key (`key:`) outside quoted strings.
-fn contains_key_token(code: &str, key: &str) -> bool {
+fn is_yaml_sequence_item(trimmed: &str) -> bool {
+    trimmed == "-" || trimmed.starts_with("- ") || trimmed.starts_with("-\t")
+}
+
+fn is_quote_start(bytes: &[u8], index: usize) -> bool {
+    index == 0
+        || matches!(
+            bytes[index - 1],
+            b' ' | b'\t' | b':' | b',' | b'[' | b'{' | b'-'
+        )
+}
+
+fn flow_bracket_delta(code: &str) -> isize {
     let bytes = code.as_bytes();
     let mut index = 0;
     let mut quote: Option<u8> = None;
+    let mut delta: isize = 0;
     while index < bytes.len() {
         let ch = bytes[index];
         match quote {
@@ -695,7 +714,6 @@ fn contains_key_token(code: &str, key: &str) -> bool {
                 if ch == b'"' {
                     quote = None;
                 }
-                index += 1;
             }
             Some(b'\'') => {
                 if ch == b'\'' {
@@ -705,28 +723,81 @@ fn contains_key_token(code: &str, key: &str) -> bool {
                     }
                     quote = None;
                 }
-                index += 1;
             }
             Some(_) => unreachable!(),
-            None => {
-                if ch == b'"' || ch == b'\'' {
-                    quote = Some(ch);
-                    index += 1;
+            None => match ch {
+                b'"' | b'\'' if is_quote_start(bytes, index) => quote = Some(ch),
+                b'[' => delta += 1,
+                b']' => delta -= 1,
+                _ => {}
+            },
+        }
+        index += 1;
+    }
+    delta
+}
+
+fn colon_follows_key(bytes: &[u8], mut after: usize) -> bool {
+    while matches!(bytes.get(after), Some(b' ' | b'\t')) {
+        after += 1;
+    }
+    if bytes.get(after) != Some(&b':') {
+        return false;
+    }
+    matches!(
+        bytes.get(after + 1),
+        None | Some(b' ' | b'\t' | b',' | b']' | b'}')
+    )
+}
+
+/// True when `key` is used as a YAML key (`key:`, `"key":`, `'key':`, or `key :`).
+fn contains_key_token(code: &str, key: &str) -> bool {
+    let bytes = code.as_bytes();
+    let key_bytes = key.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let ch = bytes[index];
+        if (ch == b'"' || ch == b'\'') && is_quote_start(bytes, index) {
+            let quote = ch;
+            let start = index + 1;
+            let mut cursor = start;
+            let mut closed = false;
+            while cursor < bytes.len() {
+                let c = bytes[cursor];
+                if quote == b'"' && c == b'\\' && cursor + 1 < bytes.len() {
+                    cursor += 2;
                     continue;
                 }
-                if code[index..].starts_with(key) {
-                    let before_ok = index == 0 || {
-                        let before = bytes[index - 1];
-                        !before.is_ascii_alphanumeric() && before != b'_'
-                    };
-                    let after = index + key.len();
-                    if before_ok && code[after..].starts_with(':') {
+                if quote == b'\'' && c == b'\'' && bytes.get(cursor + 1) == Some(&b'\'') {
+                    cursor += 2;
+                    continue;
+                }
+                if c == quote {
+                    if &bytes[start..cursor] == key_bytes && colon_follows_key(bytes, cursor + 1) {
                         return true;
                     }
+                    index = cursor + 1;
+                    closed = true;
+                    break;
                 }
-                index += 1;
+                cursor += 1;
+            }
+            if !closed {
+                return false;
+            }
+            continue;
+        }
+        if bytes[index..].starts_with(key_bytes) {
+            let before_ok = index == 0 || {
+                let before = bytes[index - 1];
+                !before.is_ascii_alphanumeric() && before != b'_' && before != b'-'
+            };
+            let after = index + key_bytes.len();
+            if before_ok && colon_follows_key(bytes, after) {
+                return true;
             }
         }
+        index += 1;
     }
     false
 }
@@ -795,7 +866,7 @@ fn code_portion(line: &str) -> &str {
             }
             Some(_) => unreachable!(),
             None => {
-                if ch == b'"' || ch == b'\'' {
+                if (ch == b'"' || ch == b'\'') && is_quote_start(bytes, index) {
                     quote = Some(ch);
                 } else if ch == b'#' && (index == 0 || matches!(bytes[index - 1], b' ' | b'\t')) {
                     return trimmed[..index].trim_end();
@@ -821,15 +892,12 @@ mod tests {
         let input = "\
 fiber:
   listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
-  # jit_service_enabled: false
   max_inbound_peers: 16
-  jit_funding_timeout_seconds: 90
-  jit_open_failure_cooldown_seconds: 10
-  jit_preimage_timeout_seconds: 5
-  jit_max_inflight_opens_per_ip: 1
-  jit_lsp_pubkey: \"02aa\"
-  jit_max_amount: 5
-  jit_max_open_fee: 1
+  jit:
+    open_failure_cooldown_seconds: 10
+    lsp_pubkey: \"02aa\"
+    max_amount: 5
+    max_open_fee: 1
   chain: testnet
 rpc:
   listening_addr: \"127.0.0.1:8227\"
@@ -850,15 +918,11 @@ rpc:
         assert!(rendered.contains("    sponsor_allowed_peers: []"));
         assert!(rendered.contains("    sponsor_max_total_ckb: 0"));
         assert!(rendered.contains("    self_funded_reserve: true"));
-        assert!(!rendered.contains("funding_timeout_seconds"));
-        assert!(!rendered.contains("preimage_timeout_seconds"));
-        assert!(!rendered.contains("max_inflight_opens_per_ip"));
         assert!(rendered.contains("  auto_accept_channel_ckb_funding_amount: 100000000000"));
         assert!(rendered.contains("  open_channel_auto_accept_min_ckb_funding_amount: 10000000000"));
-        assert!(rendered.contains("# jit_service_enabled: false"));
-        assert!(!rendered.contains("jit_lsp_pubkey"));
-        assert!(!rendered.contains("jit_max_amount"));
-        assert!(!rendered.contains("jit_max_open_fee"));
+        assert!(!rendered.contains("lsp_pubkey"));
+        assert!(!rendered.contains("max_amount"));
+        assert!(!rendered.contains("max_open_fee"));
         assert!(rendered.contains("listening_addr: \"127.0.0.1:8227\""));
         let again = render(&policy(), &rendered).unwrap();
         assert_eq!(rendered, again);
@@ -917,10 +981,11 @@ fiber:
 fiber:
   listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
   chain: testnet
-  jit_service_enabled:false
+  jit:
+    service_enabled:false
 ";
         let rendered = render(&policy(), input).unwrap();
-        assert!(!rendered.contains("jit_service_enabled:"));
+        assert!(!rendered.contains("service_enabled:false"));
         assert_eq!(rendered.matches("    service_enabled:").count(), 1);
         assert!(rendered.contains("    service_enabled: true"));
     }
@@ -960,12 +1025,12 @@ fiber:
 fiber:
   listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
   chain: testnet
-  extra: { jit_service_enabled: false }
+  extra: { max_inbound_peers: 1 }
 ";
         assert_eq!(
             render(&policy(), input),
             Err(ApplyError::UnsupportedConfig(
-                "cannot safely edit jit_service_enabled; keep it as its own line in the fiber: section".into()
+                "cannot safely edit max_inbound_peers; keep it as its own line in the fiber: section".into()
             ))
         );
     }
@@ -988,23 +1053,6 @@ fiber:
         p.sponsor_allowed_peers = vec![format!("0x{}", peer_hex.to_ascii_uppercase())];
         p.sponsor_max_total_ckb_shannons = Some(50_000_000_000);
 
-        let legacy_input = "\
-fiber:
-  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
-  jit_sponsor_receiver_reserve: false
-  jit_sponsor_allowed_peers:
-    - \"02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"
-  jit_sponsor_max_total_ckb: 10
-  chain: testnet
-";
-        let rendered = render(&p, legacy_input).unwrap();
-        assert!(rendered.contains("    sponsor_receiver_reserve: true"));
-        assert!(rendered.contains(&format!("    sponsor_allowed_peers: [\"{peer_hex}\"]")));
-        assert!(rendered.contains("    sponsor_max_total_ckb: 50000000000"));
-        assert!(!rendered.contains("02aaaa"));
-        let again = render(&p, &rendered).unwrap();
-        assert_eq!(rendered, again);
-
         let nested_input = "\
 fiber:
   listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
@@ -1024,7 +1072,7 @@ fiber:
     }
 
     #[test]
-    fn strips_jit_block_and_legacy_list_containing_comments() {
+    fn strips_jit_block_containing_comments() {
         let input = "\
 fiber:
   listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
@@ -1034,12 +1082,6 @@ fiber:
   # comment at jit indent inside jit block
     lsp_pubkey: \"02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"
     max_amount: 100
-  jit_sponsor_allowed_peers:
-# comment before first item
-    - \"02bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"
-
-    # comment between items
-    - \"02cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"
   # trailing unrelated comment
   store_sync_writes: true
 ";
@@ -1047,8 +1089,6 @@ fiber:
         assert_eq!(rendered.matches("  jit:\n").count(), 1);
         assert!(!rendered.contains("lsp_pubkey"));
         assert!(!rendered.contains("max_amount"));
-        assert!(!rendered.contains("02bbbb"));
-        assert!(!rendered.contains("02cccc"));
         assert!(rendered.contains("  # trailing unrelated comment\n  store_sync_writes: true"));
         assert_eq!(rendered, render(&policy(), &rendered).unwrap());
     }
@@ -1098,8 +1138,8 @@ fiber:
 fiber:
   listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
   chain: testnet
-  jit_sponsor_allowed_peers: [
-    \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\"
+  announced_node_name: [
+    \"Studio LSP\"
   ]
 ";
         assert!(matches!(
@@ -1111,8 +1151,8 @@ fiber:
 fiber:
   listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
   chain: testnet
-  jit_udt_type_script: >-
-    {\"code_hash\": \"0x00\"}
+  announced_node_name: >-
+    Studio LSP
 ";
         assert!(matches!(
             render(&policy(), block),
@@ -1178,5 +1218,228 @@ fiber:
 ";
         let err = render(&policy(), input).unwrap_err();
         assert!(matches!(err, ApplyError::UnsupportedConfig(_)), "{err:?}");
+    }
+
+    #[test]
+    fn handles_unquoted_non_ascii_utf8_in_fiber_section_without_panicking() {
+        let input = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  announced_node_name: Café Studio—LSP
+  chain: testnet
+";
+        let rendered = render(&policy(), input).unwrap();
+        assert!(rendered.contains("announced_node_name: \"Studio LSP\""));
+    }
+
+    #[test]
+    fn rejects_indentless_and_flow_lsp_jit_udts_and_allows_receiver_sibling_keys() {
+        let indentless = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+  jit:
+    service_enabled: true
+    udts:
+    - name: USDI
+      min_amount: 100
+      max_funding: 10000
+      ckb_capacity: 20000000000
+";
+        assert!(matches!(
+            render(&policy(), indentless),
+            Err(ApplyError::UnsupportedConfig(_))
+        ));
+
+        let indentless_same_line = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+  jit:
+    udts:
+    - min_amount: 100
+";
+        assert!(matches!(
+            render(&policy(), indentless_same_line),
+            Err(ApplyError::UnsupportedConfig(_))
+        ));
+
+        let flow = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+  jit:
+    service_enabled: true
+    udts: [{ name: USDI, min_amount: 100, max_funding: 10000, ckb_capacity: 20000000000 }]
+";
+        assert!(matches!(
+            render(&policy(), flow),
+            Err(ApplyError::UnsupportedConfig(_))
+        ));
+
+        let receiver_only = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+  jit:
+    udts:
+    - name: RUSD
+      max_amount: 100
+    min_amount: 12000000000
+";
+        assert!(render(&policy(), receiver_only).is_ok());
+    }
+
+    #[test]
+    fn rejects_unmanaged_fiber_jit_keys_instead_of_dropping_them() {
+        let input = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+  jit:
+    service_enabled: true
+    offline_hold_seconds: 3600
+";
+        let err = render(&policy(), input).unwrap_err();
+        assert!(
+            matches!(&err, ApplyError::UnsupportedConfig(msg) if msg.contains("offline_hold_seconds")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_plain_multiline_scalar_and_multiline_listening_addr() {
+        let folded = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  announced_node_name: Studio
+    LSP
+  chain: testnet
+";
+        assert!(matches!(
+            render(&policy(), folded),
+            Err(ApplyError::UnsupportedConfig(_))
+        ));
+
+        let multiline_addr = "\
+fiber:
+  listening_addr:
+    \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+";
+        assert!(matches!(
+            render(&policy(), multiline_addr),
+            Err(ApplyError::UnsupportedConfig(_))
+        ));
+    }
+
+    #[test]
+    fn writes_custom_min_wallet_funding_shannons() {
+        let mut p = policy();
+        p.min_wallet_funding_shannons = 50_000_000_000;
+        let input = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+";
+        let rendered = render(&p, input).unwrap();
+        assert!(rendered.contains("open_channel_auto_accept_min_ckb_funding_amount: 50000000000"));
+    }
+
+    #[test]
+    fn catches_quoted_spaced_apostrophe_and_multiline_flow_jit_udts() {
+        let quoted_keys = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+  jit:
+    udts:
+      - \"name\": \"USDI\"
+        \"min_amount\": 100
+";
+        assert!(matches!(
+            render(&policy(), quoted_keys),
+            Err(ApplyError::UnsupportedConfig(_))
+        ));
+
+        let spaced_colon = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+  jit:
+    udts:
+      - name: USDI
+        min_amount : 100
+";
+        assert!(matches!(
+            render(&policy(), spaced_colon),
+            Err(ApplyError::UnsupportedConfig(_))
+        ));
+
+        let apostrophe_flow = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+  jit:
+    udts: [{ name: Bob's UDT, min_amount: 100 }]
+";
+        assert!(matches!(
+            render(&policy(), apostrophe_flow),
+            Err(ApplyError::UnsupportedConfig(_))
+        ));
+
+        let multiline_flow_lsp = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+  jit:
+    udts: [
+    { name: USDI, max_funding: 10000 }
+    ]
+";
+        assert!(matches!(
+            render(&policy(), multiline_flow_lsp),
+            Err(ApplyError::UnsupportedConfig(msg)) if msg.contains("fiber.jit.udts")
+        ));
+
+        let multiline_flow_receiver = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+  jit:
+    udts: [
+    { name: RUSD, max_amount: 100 }
+    ]
+";
+        assert!(render(&policy(), multiline_flow_receiver).is_ok());
+    }
+
+    #[test]
+    fn allows_plain_apostrophe_url_and_indentless_sponsor_list() {
+        let apostrophe_name = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  announced_node_name: Alice's Node
+  url: https://jit:8080
+  chain: testnet
+";
+        let rendered = render(&policy(), apostrophe_name).unwrap();
+        assert!(rendered.contains("announced_node_name: \"Studio LSP\""));
+        assert!(rendered.contains("url: https://jit:8080"));
+
+        let indentless_sponsor = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+  jit:
+    sponsor_allowed_peers:
+    - \"02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"
+    registration_ttl_seconds: 600
+";
+        let err = render(&policy(), indentless_sponsor).unwrap_err();
+        assert!(
+            matches!(&err, ApplyError::UnsupportedConfig(msg) if msg.contains("registration_ttl_seconds")),
+            "{err:?}"
+        );
     }
 }

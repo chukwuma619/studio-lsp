@@ -186,13 +186,14 @@ fn atomic_write_preserving_metadata(target: &Path, content: &str) -> Result<(), 
 
 fn summary(policy: &Policy) -> String {
     let mut text = format!(
-        "{} on {}\nopen fee: {} shannons\nminimum payment: {} shannons\nmaximum funding: {} shannons\naccept funding: {} shannons\ninbound cushion: {} shannons\nwallet payment cap: {} shannons\nchannels opening at once: {}\nmax inbound peers: {}\nopen failure cooldown: {}s\nself-funded reserve: {}\nsponsor receiver reserve: {}",
+        "{} on {}\nopen fee: {} shannons\nminimum payment: {} shannons\nmaximum funding: {} shannons\naccept funding: {} shannons\nmin wallet funding (above reserve): {} shannons\ninbound cushion: {} shannons\nwallet payment cap: {} shannons\nchannels opening at once: {}\nmax inbound peers: {}\nopen failure cooldown: {}s\nself-funded reserve: {}\nsponsor receiver reserve: {}",
         policy.announced_node_name.trim(),
         policy.chain,
         policy.open_fee_shannons,
         policy.min_amount_shannons,
         policy.max_funding_shannons,
         policy.accept_funding_shannons,
+        policy.min_wallet_funding_shannons,
         policy.inbound_cushion_shannons(),
         policy.receiver_max_amount_shannons(),
         policy.max_inflight_opens,
@@ -248,6 +249,10 @@ mod tests {
         policy.announced_node_name = "My Test LSP".to_string();
         let text = summary(&policy);
         assert!(text.starts_with("My Test LSP on testnet\n"), "{text}");
+        assert!(
+            text.contains("\nmin wallet funding (above reserve): 10000000000 shannons\n"),
+            "{text}"
+        );
         assert!(text.contains("\nself-funded reserve: true\n"), "{text}");
         assert!(text.contains("\nsponsor receiver reserve: false"), "{text}");
     }

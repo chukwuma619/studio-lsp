@@ -16,6 +16,10 @@ max_funding_shannons = 100_000_000_000
 # CKB this node locks when a wallet opens a channel. Must be above the 100 CKB reserve.
 accept_funding_shannons = 100_000_000_000
 
+# Minimum spendable wallet funding above the 100 CKB cell reserve (100 CKB = 200 CKB total)
+# before auto-accepting an inbound channel. Raise in both policies to tighten the lockup ratio.
+min_wallet_funding_shannons = 10_000_000_000
+
 max_inflight_opens = 4
 
 # Raise inbound peer limit above Fiber's default of 16 so concurrent wallets stay registered.

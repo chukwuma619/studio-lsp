@@ -77,7 +77,7 @@ fn shipped_policies_become_fnn_configs() {
         );
         assert_eq!(
             config.open_channel_auto_accept_min_ckb_funding_amount(),
-            100 * SHANNONS_PER_CKB
+            policy.min_wallet_funding_shannons
         );
         assert!(config.jit_lsp_pubkey().is_none());
         assert!(config.jit_max_amount().is_none());
@@ -1196,14 +1196,7 @@ async fn open_failure_cooldown_blocks_immediate_retry() {
 fn applied_config(policy_toml: &str, template: &str) -> (Policy, FiberConfig) {
     let policy = Policy::from_toml(policy_toml).expect("policy");
     let rendered = apply::render(&policy, &plant_wallet_keys(template)).expect("apply");
-    for key in [
-        "jit_lsp_pubkey",
-        "jit_max_amount",
-        "jit_max_open_fee",
-        "lsp_pubkey",
-        "max_amount",
-        "max_open_fee",
-    ] {
+    for key in ["lsp_pubkey", "max_amount", "max_open_fee"] {
         assert!(
             !active_setting(rendered.as_str(), key),
             "{key} is still an active setting"
@@ -1217,11 +1210,7 @@ fn applied_config(policy_toml: &str, template: &str) -> (Policy, FiberConfig) {
 #[test]
 fn strips_nested_jit_wallet_block_before_parsing_fnn_config() {
     let policy = Policy::from_toml(include_str!("../policy/testnet.toml")).expect("policy");
-    let planted = TESTNET_TEMPLATE.replacen(
-        "\n  chain:",
-        "\n  jit:\n    lsp_pubkey: \"02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    max_amount: 1\n    max_open_fee: 1\n  chain:",
-        1,
-    );
+    let planted = plant_wallet_keys(TESTNET_TEMPLATE);
     let rendered = apply::render(&policy, &planted).expect("apply");
     for key in ["lsp_pubkey", "max_amount", "max_open_fee"] {
         assert!(
@@ -1240,7 +1229,7 @@ fn strips_nested_jit_wallet_block_before_parsing_fnn_config() {
 fn plant_wallet_keys(template: &str) -> String {
     template.replacen(
         "\n  chain:",
-        "\n  jit_lsp_pubkey: \"02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n  jit_max_amount: 1\n  jit_max_open_fee: 1\n  chain:",
+        "\n  jit:\n    lsp_pubkey: \"02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    max_amount: 1\n    max_open_fee: 1\n  chain:",
         1,
     )
 }

@@ -23,6 +23,8 @@ pub struct Policy {
     pub min_amount_shannons: u64,
     pub max_funding_shannons: u64,
     pub accept_funding_shannons: u64,
+    #[serde(default = "default_min_wallet_funding_shannons")]
+    pub min_wallet_funding_shannons: u64,
     #[serde(default = "default_inflight_opens")]
     pub max_inflight_opens: usize,
     #[serde(default = "default_max_inbound_peers")]
@@ -52,6 +54,10 @@ fn invalid_node_name_char(character: char) -> bool {
         || character == '\u{0085}'
         || character == '\u{2028}'
         || character == '\u{2029}'
+}
+
+fn default_min_wallet_funding_shannons() -> u64 {
+    CELL_RESERVE_SHANNONS
 }
 
 fn default_inflight_opens() -> usize {
@@ -91,6 +97,10 @@ pub enum PolicyError {
     MaxInboundPeers,
     #[error("accept funding must leave spendable inbound above the cell reserve, and fit under max funding")]
     AcceptFunding,
+    #[error(
+        "min_wallet_funding_shannons must be at least {CELL_RESERVE_SHANNONS} shannons of spendable funding above the {CELL_RESERVE_SHANNONS} shannon cell reserve"
+    )]
+    MinWalletFunding,
     #[error("sponsor_receiver_reserve requires a non-empty sponsor_allowed_peers list")]
     SponsorAllowedPeersRequired,
     #[error("invalid pubkey in sponsor_allowed_peers: {0}")]
@@ -181,6 +191,9 @@ impl Policy {
             || self.accept_funding_shannons > self.max_funding_shannons
         {
             return Err(PolicyError::AcceptFunding);
+        }
+        if self.min_wallet_funding_shannons < CELL_RESERVE_SHANNONS {
+            return Err(PolicyError::MinWalletFunding);
         }
         Ok(())
     }
@@ -343,6 +356,7 @@ mod tests {
             min_amount_shannons: 1,
             max_funding_shannons: 30_000_000_000,
             accept_funding_shannons: 20_000_000_000,
+            min_wallet_funding_shannons: default_min_wallet_funding_shannons(),
             max_inflight_opens: 8,
             max_inbound_peers: DEFAULT_MAX_INBOUND_PEERS,
             open_failure_cooldown_seconds: DEFAULT_OPEN_FAILURE_COOLDOWN_SECONDS,
@@ -538,5 +552,49 @@ mod tests {
             .unwrap_err(),
             PolicyError::SelfFundedAndSponsorConflict
         );
+    }
+
+    #[test]
+    fn validates_min_wallet_funding_shannons() {
+        assert_eq!(
+            Policy {
+                min_wallet_funding_shannons: CELL_RESERVE_SHANNONS - 1,
+                ..shipped_amounts()
+            }
+            .validate()
+            .unwrap_err(),
+            PolicyError::MinWalletFunding
+        );
+        assert!(Policy {
+            min_wallet_funding_shannons: 500 * SHANNONS_PER_CKB,
+            ..shipped_amounts()
+        }
+        .validate()
+        .is_ok());
+        let omitted = Policy::from_toml(
+            r#"
+            chain = "testnet"
+            announced_node_name = "Studio LSP"
+            open_fee_shannons = 1
+            min_amount_shannons = 1
+            max_funding_shannons = 30000000000
+            accept_funding_shannons = 20000000000
+            "#,
+        )
+        .unwrap();
+        assert_eq!(omitted.min_wallet_funding_shannons, CELL_RESERVE_SHANNONS);
+        let explicit = Policy::from_toml(
+            r#"
+            chain = "testnet"
+            announced_node_name = "Studio LSP"
+            open_fee_shannons = 1
+            min_amount_shannons = 1
+            max_funding_shannons = 30000000000
+            accept_funding_shannons = 20000000000
+            min_wallet_funding_shannons = 50000000000
+            "#,
+        )
+        .unwrap();
+        assert_eq!(explicit.min_wallet_funding_shannons, 50_000_000_000);
     }
 }

@@ -2,7 +2,7 @@
 
 Studio LSP is a public Fiber liquidity node. [Fiber Studio](https://www.getfiberstudio.com/) connects to it on startup and writes the receiver settings for you. Any other Fiber node can use the same hosted node: `fnn`, [fiber-wasm](https://github.com/nervosnetwork/fiber/tree/main/crates/fiber-wasm), and [@nervosnetwork/fiber-js](https://www.npmjs.com/package/@nervosnetwork/fiber-js). The node is [fnn](https://github.com/nervosnetwork/fiber). This repository only writes that node's liquidity settings. It does not start a node.
 
-A wallet registers with Studio LSP. When someone pays that wallet and it has no inbound channel, Studio LSP opens a private CKB channel and forwards the payment. A send spends CKB the wallet already holds. Studio LSP accepts that channel and locks `accept_funding_shannons` on its own side, which is what the wallet can later receive on the same channel. A receive with no channel uses a just-in-time open: Studio LSP funds it, up to `max_funding_shannons`. For funded wallets, the sender pays `open_fee_shannons`; with `self_funded_reserve = true` (enabled on both testnet and mainnet), 0-CKB wallets instead carve the 100 CKB cell reserve and `open_fee_shannons` out of their first incoming payment.
+A wallet registers with Studio LSP. When someone pays that wallet and it has no inbound channel, Studio LSP opens a private CKB channel and forwards the payment. A send spends CKB the wallet already holds. Studio LSP accepts that channel and locks `accept_funding_shannons` on its own side; the wallet can later receive up to `accept_funding_shannons` minus the 100 CKB cell reserve (900 CKB with the shipped 1,000 CKB policy). A receive with no channel uses a just-in-time open: Studio LSP funds it, up to `max_funding_shannons`. For funded wallets, the sender pays `open_fee_shannons`; with `self_funded_reserve = true` (enabled on both testnet and mainnet), 0-CKB wallets instead carve the 100 CKB cell reserve and `open_fee_shannons` out of their first incoming payment.
 
 ## Connect your own Fiber node
 
@@ -82,7 +82,7 @@ cargo run -- check --policy policy/testnet.toml
 
 ## Run a node
 
-Install `fnn` and create its data directory before you run `apply`. Start `fnn` once with the official config for that network so it writes `config.yml` and the node key, then stop it. `apply` only fills the service settings in that file. It replaces the managed `fiber.jit:` block (removing wallet settings `jit.lsp_pubkey`, `jit.max_amount`, `jit.max_open_fee`, and legacy flat `jit_*` keys) and refuses to overwrite an existing `fiber.jit.udts:` block containing LSP UDT entries (`min_amount`, `max_funding`, or `ckb_capacity`), so this node does not also behave like a Fiber Studio wallet.
+Install `fnn` and create its data directory before you run `apply`. Start `fnn` once with the official config for that network so it writes `config.yml` and the node key, then stop it. `apply` only fills the service settings in that file. It replaces the managed `fiber.jit:` block (removing wallet settings `jit.lsp_pubkey`, `jit.max_amount`, and `jit.max_open_fee`), refuses to overwrite an existing `fiber.jit.udts:` block containing LSP UDT entries (`min_amount`, `max_funding`, or `ckb_capacity`), and rejects unmanaged `fiber.jit.*` keys (such as `offline_hold_seconds` or `registration_ttl_seconds`) rather than dropping them, so this node does not also behave like a Fiber Studio wallet or lose manual settings.
 
 ```bash
 cargo run -- apply --policy policy/testnet.toml --fnn-config /path/to/config.yml

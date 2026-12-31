@@ -79,6 +79,10 @@ fn cli_check_succeeds_for_shipped_policies_and_fails_on_errors() {
         assert!(stdout.contains("self-funded reserve: true"), "{stdout}");
         assert!(stdout.contains("open fee: 1000000000 shannons"), "{stdout}");
         assert!(
+            stdout.contains("min wallet funding (above reserve): 10000000000 shannons"),
+            "{stdout}"
+        );
+        assert!(
             stdout.contains("wallet payment cap: 90000000000 shannons"),
             "{stdout}"
         );
