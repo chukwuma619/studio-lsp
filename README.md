@@ -71,8 +71,8 @@ Amounts are shannons. 1 CKB is 100,000,000 shannons.
 
 | File | Network |
 | --- | --- |
-| `policy/testnet.toml` | testnet, 10 CKB open fee, 120 CKB minimum payment, 1,000 CKB maximum funding, 1,000 CKB on a wallet-funded channel, 4 inflight opens, `self_funded_reserve = true` |
-| `policy/mainnet.toml` | mainnet, 10 CKB open fee, 120 CKB minimum payment, 1,000 CKB maximum funding, 1,000 CKB on a wallet-funded channel, 4 inflight opens, `self_funded_reserve = true` |
+| `policy/testnet.toml` | testnet, 10 CKB open fee, 120 CKB minimum payment, 1,000 CKB maximum funding, 1,000 CKB on a wallet-funded channel, 100 CKB min wallet funding (above reserve), 4 inflight opens, 60s offline hold, 7d registration TTL, `self_funded_reserve = true` |
+| `policy/mainnet.toml` | mainnet, 10 CKB open fee, 120 CKB minimum payment, 1,000 CKB maximum funding, 1,000 CKB on a wallet-funded channel, 500 CKB min wallet funding (above reserve), 4 inflight opens, 60s offline hold, 7d registration TTL, `self_funded_reserve = true` |
 
 Edit a policy before you fund the node. `max_funding_shannons` is CKB Studio LSP locks on chain. `open_fee_shannons` is charged when a new channel has to be opened (paid by the sender for funded wallets, or carved out of the first receive for 0-CKB wallets when `self_funded_reserve = true`). An explicit fee of 0 charges nothing. Leaving the fee unset makes `fnn` refuse the open.
 
@@ -82,7 +82,7 @@ cargo run -- check --policy policy/testnet.toml
 
 ## Run a node
 
-Install `fnn` and create its data directory before you run `apply`. Start `fnn` once with the official config for that network so it writes `config.yml` and the node key, then stop it. `apply` only fills the service settings in that file. It replaces the managed `fiber.jit:` block (removing wallet settings `jit.lsp_pubkey`, `jit.max_amount`, and `jit.max_open_fee`), refuses to overwrite an existing `fiber.jit.udts:` block containing LSP UDT entries (`min_amount`, `max_funding`, or `ckb_capacity`), and rejects unmanaged `fiber.jit.*` keys (such as `offline_hold_seconds` or `registration_ttl_seconds`) rather than dropping them, so this node does not also behave like a Fiber Studio wallet or lose manual settings.
+Install `fnn` and create its data directory before you run `apply`. Start `fnn` once with the official config for that network so it writes `config.yml` and the node key, then stop it. `apply` only fills the service settings in that file. It replaces the managed `fiber.jit:` block (removing wallet settings `jit.lsp_pubkey`, `jit.max_amount`, and `jit.max_open_fee`), refuses to overwrite an existing `fiber.jit.udts:` block containing LSP UDT entries (`min_amount`, `max_funding`, or `ckb_capacity`), and rejects unmanaged `fiber.jit.*` keys rather than dropping them, so this node does not also behave like a Fiber Studio wallet or lose manual settings.
 
 ```bash
 cargo run -- apply --policy policy/testnet.toml --fnn-config /path/to/config.yml
@@ -95,7 +95,7 @@ That writes:
 - `jit:` block with:
   - `service_enabled: true`
   - `open_fee`, `min_amount`, `max_funding`, `inbound_cushion`, `max_inflight_opens`
-  - `open_failure_cooldown_seconds`
+  - `open_failure_cooldown_seconds`, `offline_hold_seconds`, `registration_ttl_seconds`
   - `sponsor_receiver_reserve`, `sponsor_allowed_peers`, `sponsor_max_total_ckb`
   - `self_funded_reserve`
 - `auto_accept_channel_ckb_funding_amount` and `open_channel_auto_accept_min_ckb_funding_amount`

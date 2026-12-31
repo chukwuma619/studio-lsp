@@ -186,7 +186,7 @@ fn atomic_write_preserving_metadata(target: &Path, content: &str) -> Result<(), 
 
 fn summary(policy: &Policy) -> String {
     let mut text = format!(
-        "{} on {}\nopen fee: {} shannons\nminimum payment: {} shannons\nmaximum funding: {} shannons\naccept funding: {} shannons\nmin wallet funding (above reserve): {} shannons\ninbound cushion: {} shannons\nwallet payment cap: {} shannons\nchannels opening at once: {}\nmax inbound peers: {}\nopen failure cooldown: {}s\nself-funded reserve: {}\nsponsor receiver reserve: {}",
+        "{} on {}\nopen fee: {} shannons\nminimum payment: {} shannons\nmaximum funding: {} shannons\naccept funding: {} shannons\nmin wallet funding (above reserve): {} shannons\ninbound cushion: {} shannons\nwallet payment cap: {} shannons\nchannels opening at once: {}\nmax inbound peers: {}\nopen failure cooldown: {}s\noffline hold: {}s\nregistration ttl: {}s\nself-funded reserve: {}\nsponsor receiver reserve: {}",
         policy.announced_node_name.trim(),
         policy.chain,
         policy.open_fee_shannons,
@@ -199,6 +199,8 @@ fn summary(policy: &Policy) -> String {
         policy.max_inflight_opens,
         policy.max_inbound_peers,
         policy.open_failure_cooldown_seconds,
+        policy.offline_hold_seconds,
+        policy.registration_ttl_seconds,
         policy.self_funded_reserve,
         policy.sponsor_receiver_reserve,
     );
@@ -253,6 +255,8 @@ mod tests {
             text.contains("\nmin wallet funding (above reserve): 10000000000 shannons\n"),
             "{text}"
         );
+        assert!(text.contains("\noffline hold: 60s\n"), "{text}");
+        assert!(text.contains("\nregistration ttl: 604800s\n"), "{text}");
         assert!(text.contains("\nself-funded reserve: true\n"), "{text}");
         assert!(text.contains("\nsponsor receiver reserve: false"), "{text}");
     }

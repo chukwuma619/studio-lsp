@@ -7,7 +7,7 @@ const FIBER_SERVICE_KEYS: [&str; 4] = [
     "open_channel_auto_accept_min_ckb_funding_amount",
 ];
 
-const JIT_SERVICE_KEYS: [&str; 11] = [
+const JIT_SERVICE_KEYS: [&str; 13] = [
     "service_enabled",
     "open_fee",
     "min_amount",
@@ -15,6 +15,8 @@ const JIT_SERVICE_KEYS: [&str; 11] = [
     "inbound_cushion",
     "max_inflight_opens",
     "open_failure_cooldown_seconds",
+    "offline_hold_seconds",
+    "registration_ttl_seconds",
     "sponsor_receiver_reserve",
     "sponsor_allowed_peers",
     "sponsor_max_total_ckb",
@@ -283,6 +285,14 @@ fn service_lines(policy: &Policy, indent: &str) -> Vec<String> {
         format!(
             "{jit_indent}open_failure_cooldown_seconds: {}",
             policy.open_failure_cooldown_seconds
+        ),
+        format!(
+            "{jit_indent}offline_hold_seconds: {}",
+            policy.offline_hold_seconds
+        ),
+        format!(
+            "{jit_indent}registration_ttl_seconds: {}",
+            policy.registration_ttl_seconds
         ),
         format!(
             "{jit_indent}sponsor_receiver_reserve: {}",
@@ -914,6 +924,8 @@ rpc:
         assert!(rendered.contains("    max_inflight_opens: 4"));
         assert!(rendered.contains("    open_failure_cooldown_seconds: 30"));
         assert!(!rendered.contains("open_failure_cooldown_seconds: 10"));
+        assert!(rendered.contains("    offline_hold_seconds: 60"));
+        assert!(rendered.contains("    registration_ttl_seconds: 604800"));
         assert!(rendered.contains("    sponsor_receiver_reserve: false"));
         assert!(rendered.contains("    sponsor_allowed_peers: []"));
         assert!(rendered.contains("    sponsor_max_total_ckb: 0"));
@@ -1298,11 +1310,11 @@ fiber:
   chain: testnet
   jit:
     service_enabled: true
-    offline_hold_seconds: 3600
+    funding_timeout_seconds: 90
 ";
         let err = render(&policy(), input).unwrap_err();
         assert!(
-            matches!(&err, ApplyError::UnsupportedConfig(msg) if msg.contains("offline_hold_seconds")),
+            matches!(&err, ApplyError::UnsupportedConfig(msg) if msg.contains("funding_timeout_seconds")),
             "{err:?}"
         );
     }
@@ -1344,6 +1356,28 @@ fiber:
 ";
         let rendered = render(&p, input).unwrap();
         assert!(rendered.contains("open_channel_auto_accept_min_ckb_funding_amount: 50000000000"));
+    }
+
+    #[test]
+    fn writes_custom_offline_hold_and_registration_ttl_idempotently() {
+        let mut p = policy();
+        p.offline_hold_seconds = 0;
+        p.registration_ttl_seconds = 86_400;
+        let input = "\
+fiber:
+  listening_addr: \"/ip4/0.0.0.0/tcp/8228\"
+  chain: testnet
+  jit:
+    service_enabled: true
+    offline_hold_seconds: 120
+    registration_ttl_seconds: 604800
+";
+        let rendered = render(&p, input).unwrap();
+        assert!(rendered.contains("    offline_hold_seconds: 0\n"));
+        assert!(!rendered.contains("offline_hold_seconds: 120"));
+        assert!(rendered.contains("    registration_ttl_seconds: 86400\n"));
+        assert!(!rendered.contains("registration_ttl_seconds: 604800"));
+        assert_eq!(rendered, render(&p, &rendered).unwrap());
     }
 
     #[test]
@@ -1434,11 +1468,11 @@ fiber:
   jit:
     sponsor_allowed_peers:
     - \"02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"
-    registration_ttl_seconds: 600
+    custom_jit_option: 600
 ";
         let err = render(&policy(), indentless_sponsor).unwrap_err();
         assert!(
-            matches!(&err, ApplyError::UnsupportedConfig(msg) if msg.contains("registration_ttl_seconds")),
+            matches!(&err, ApplyError::UnsupportedConfig(msg) if msg.contains("custom_jit_option")),
             "{err:?}"
         );
     }

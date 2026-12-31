@@ -16,9 +16,9 @@ max_funding_shannons = 100_000_000_000
 # CKB this node locks when a wallet opens a channel. Must be above the 100 CKB reserve.
 accept_funding_shannons = 100_000_000_000
 
-# Minimum spendable wallet funding above the 100 CKB cell reserve (100 CKB = 200 CKB total)
-# before auto-accepting an inbound channel. Raise in both policies to tighten the lockup ratio.
-min_wallet_funding_shannons = 10_000_000_000
+# Minimum spendable wallet funding above the 100 CKB cell reserve (500 CKB = 600 CKB total)
+# before auto-accepting an inbound channel and locking accept_funding_shannons (1,000 CKB).
+min_wallet_funding_shannons = 50_000_000_000
 
 max_inflight_opens = 4
 
@@ -27,6 +27,12 @@ max_inbound_peers = 256
 
 # Cooldown in seconds after a failed or aborted JIT channel open (0 disables cooldown).
 open_failure_cooldown_seconds = 30
+
+# Seconds to hold an incoming payment while a registered JIT receiver is offline (0 disables).
+offline_hold_seconds = 60
+
+# Seconds to retain a persisted JIT registration across disconnects (7 days).
+registration_ttl_seconds = 604_800
 
 # Pre-broadcast self-funded reserve carve-out (no allowlist required).
 # Mutually exclusive with sponsor_receiver_reserve.

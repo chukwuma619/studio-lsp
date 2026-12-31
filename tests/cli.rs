@@ -61,9 +61,9 @@ fn test_identity(seed: u8) -> (String, String) {
 
 #[test]
 fn cli_check_succeeds_for_shipped_policies_and_fails_on_errors() {
-    for (policy_path, network) in [
-        ("policy/testnet.toml", "testnet"),
-        ("policy/mainnet.toml", "mainnet"),
+    for (policy_path, network, min_wallet_funding) in [
+        ("policy/testnet.toml", "testnet", "10000000000"),
+        ("policy/mainnet.toml", "mainnet", "50000000000"),
     ] {
         let output = run_cli(&["check", "--policy", policy_path]);
         assert!(
@@ -79,9 +79,13 @@ fn cli_check_succeeds_for_shipped_policies_and_fails_on_errors() {
         assert!(stdout.contains("self-funded reserve: true"), "{stdout}");
         assert!(stdout.contains("open fee: 1000000000 shannons"), "{stdout}");
         assert!(
-            stdout.contains("min wallet funding (above reserve): 10000000000 shannons"),
+            stdout.contains(&format!(
+                "min wallet funding (above reserve): {min_wallet_funding} shannons"
+            )),
             "{stdout}"
         );
+        assert!(stdout.contains("offline hold: 60s"), "{stdout}");
+        assert!(stdout.contains("registration ttl: 604800s"), "{stdout}");
         assert!(
             stdout.contains("wallet payment cap: 90000000000 shannons"),
             "{stdout}"

@@ -13,10 +13,12 @@ Amounts below are the shipped policies. 1 CKB is 100,000,000 shannons.
 | Self-funded reserve carve-out | Enabled (`self_funded_reserve = true`) | Enabled (`self_funded_reserve = true`) |
 | Most CKB this node will lock in one channel | 1,000 CKB | 1,000 CKB |
 | CKB this node adds when a wallet opens a channel to send | 1,000 CKB | 1,000 CKB |
-| Minimum wallet funding above the 100 CKB reserve (`min_wallet_funding_shannons`) | 100 CKB (200 CKB total) | 100 CKB (200 CKB total) |
+| Minimum wallet funding above the 100 CKB reserve (`min_wallet_funding_shannons`) | 100 CKB (200 CKB total) | 500 CKB (600 CKB total) |
+| Offline payment hold (`offline_hold_seconds`) | 60s | 60s |
+| Persisted JIT registration TTL (`registration_ttl_seconds`) | 7 days (`604,800s`) | 7 days (`604,800s`) |
 | Inbound left after a just-in-time payment | Up to `min(900 CKB, net payment)` (for self-funded 0-CKB receives, `net payment = payment - 100 CKB - open_fee`), capped by the 1,000 CKB channel limit | Up to `min(900 CKB, net payment)` (for self-funded 0-CKB receives, `net payment = payment - 100 CKB - open_fee`), capped by the 1,000 CKB channel limit |
 
-Both `policy/testnet.toml` and `policy/mainnet.toml` share the exact same settings except for `chain`. Edit both before you fund the node if you change limits. Mainnet spends real CKB.
+Both `policy/testnet.toml` and `policy/mainnet.toml` share the exact same settings except for `chain` and `min_wallet_funding_shannons` (500 CKB above reserve on mainnet vs 100 CKB on testnet). Edit both before you fund the node if you change other limits. Mainnet spends real CKB.
 
 ## 1. Host
 
@@ -41,7 +43,7 @@ fiber:
     - "/dns4/lsp.example.com/tcp/8228"
 ```
 
-`apply` replaces the managed `fiber.jit:` block (removing wallet keys `jit.lsp_pubkey`, `jit.max_amount`, and `jit.max_open_fee` if they are present), refuses to overwrite an existing `fiber.jit.udts:` block that contains LSP UDT entries (`min_amount`, `max_funding`, or `ckb_capacity`), and rejects unmanaged `fiber.jit.*` keys (such as `offline_hold_seconds` or `registration_ttl_seconds`) instead of dropping them. This node serves channels. It does not also register as a wallet. It also sets `max_inbound_peers` (`256` by default, above Fiber's default of `16`) so concurrent no-channel wallets are not evicted before opening a channel. Uncomment `store_sync_writes: true` in `fiber:` on production nodes that hold others' funds.
+`apply` replaces the managed `fiber.jit:` block (removing wallet keys `jit.lsp_pubkey`, `jit.max_amount`, and `jit.max_open_fee` if they are present), refuses to overwrite an existing `fiber.jit.udts:` block that contains LSP UDT entries (`min_amount`, `max_funding`, or `ckb_capacity`), and rejects unmanaged `fiber.jit.*` keys instead of dropping them. This node serves channels. It does not also register as a wallet. It also sets `max_inbound_peers` (`256` by default, above Fiber's default of `16`) so concurrent no-channel wallets are not evicted before opening a channel. Uncomment `store_sync_writes: true` in `fiber:` on production nodes that hold others' funds.
 
 To sponsor 0-CKB receivers' 100 CKB channel reserves (such as mobile wallets before on-chain funding), first disable `self_funded_reserve` (set it to `false` or remove it, since the two options are mutually exclusive), then uncomment `sponsor_receiver_reserve`, `sponsor_allowed_peers`, and `sponsor_max_total_ckb_shannons` in `policy/testnet.toml` or `policy/mainnet.toml` before running `apply` and `check`. Sponsorship deducts both 100 CKB reserves from `max_funding_shannons` (requiring `max_funding_shannons > 200 CKB` plus a payment), requires `sponsor_max_total_ckb_shannons >= 100 CKB`, is limited to once per peer, and persists cumulative sponsored spend across restarts.
 
@@ -122,7 +124,7 @@ Keep the process up. A stopped node cannot open receive channels.
 
 Watch the CKB balance. When it drops near one `max_funding_shannons`, fund it again before the next receive.
 
-`min_wallet_funding_shannons` (default 100 CKB above reserve = 200 CKB total) controls the minimum wallet funding required before Studio LSP auto-accepts an inbound channel and locks `accept_funding_shannons` (1,000 CKB). To tighten the capital-lockup ratio, raise `min_wallet_funding_shannons` in both `policy/testnet.toml` and `policy/mainnet.toml` (tests enforce parity across policies except `chain`).
+`min_wallet_funding_shannons` (500 CKB above reserve = 600 CKB total on mainnet; 100 CKB above reserve = 200 CKB total on testnet) controls the minimum wallet funding required before Studio LSP auto-accepts an inbound channel and locks `accept_funding_shannons` (1,000 CKB). `offline_hold_seconds` (60s) and `registration_ttl_seconds` (7 days) enable short offline payment holding when registered mobile/desktop wallets briefly disconnect; set `offline_hold_seconds = 0` to disable holding.
 
 `max_inflight_opens` is how many channels may be waiting for confirmation at once (4 on both testnet and mainnet). Extra receives wait or fail until one of those confirms. Funding negotiation timeout uses `fnn`'s built-in 180s default, and `open_failure_cooldown_seconds` (default 30s) rate-limits repeated opens to a failing peer.
 

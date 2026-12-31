@@ -13,6 +13,18 @@ pub const DEFAULT_MAX_INBOUND_PEERS: usize = 256;
 /// Default cooldown after a failed or aborted JIT channel open in seconds (matches Fiber's default).
 pub const DEFAULT_OPEN_FAILURE_COOLDOWN_SECONDS: u64 = 30;
 
+/// Default offline payment hold duration in seconds for unreachable JIT receivers.
+pub const DEFAULT_OFFLINE_HOLD_SECONDS: u64 = 60;
+
+/// Maximum offline payment hold duration in seconds (matches Fiber's MAX_JIT_OFFLINE_HOLD_SECONDS).
+pub const MAX_OFFLINE_HOLD_SECONDS: u64 = 7 * 24 * 60 * 60;
+
+/// Default persisted JIT registration TTL in seconds (7 days).
+pub const DEFAULT_REGISTRATION_TTL_SECONDS: u64 = 7 * 24 * 60 * 60;
+
+/// Maximum persisted JIT registration TTL in seconds (matches Fiber's MAX_JIT_REGISTRATION_TTL_SECONDS).
+pub const MAX_REGISTRATION_TTL_SECONDS: u64 = 90 * 24 * 60 * 60;
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
@@ -31,6 +43,10 @@ pub struct Policy {
     pub max_inbound_peers: usize,
     #[serde(default = "default_open_failure_cooldown_seconds")]
     pub open_failure_cooldown_seconds: u64,
+    #[serde(default = "default_offline_hold_seconds")]
+    pub offline_hold_seconds: u64,
+    #[serde(default = "default_registration_ttl_seconds")]
+    pub registration_ttl_seconds: u64,
     #[serde(default)]
     pub sponsor_receiver_reserve: bool,
     #[serde(default)]
@@ -70,6 +86,14 @@ fn default_max_inbound_peers() -> usize {
 
 fn default_open_failure_cooldown_seconds() -> u64 {
     DEFAULT_OPEN_FAILURE_COOLDOWN_SECONDS
+}
+
+fn default_offline_hold_seconds() -> u64 {
+    DEFAULT_OFFLINE_HOLD_SECONDS
+}
+
+fn default_registration_ttl_seconds() -> u64 {
+    DEFAULT_REGISTRATION_TTL_SECONDS
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -120,6 +144,10 @@ pub enum PolicyError {
     SelfFundedMinimum,
     #[error("self_funded_reserve and sponsor_receiver_reserve cannot both be enabled")]
     SelfFundedAndSponsorConflict,
+    #[error("offline_hold_seconds must be at most {MAX_OFFLINE_HOLD_SECONDS}")]
+    OfflineHoldSeconds,
+    #[error("registration_ttl_seconds must be between 1 and {MAX_REGISTRATION_TTL_SECONDS}")]
+    RegistrationTtlSeconds,
 }
 
 impl Policy {
@@ -195,6 +223,14 @@ impl Policy {
         if self.min_wallet_funding_shannons < CELL_RESERVE_SHANNONS {
             return Err(PolicyError::MinWalletFunding);
         }
+        if self.offline_hold_seconds > MAX_OFFLINE_HOLD_SECONDS {
+            return Err(PolicyError::OfflineHoldSeconds);
+        }
+        if self.registration_ttl_seconds == 0
+            || self.registration_ttl_seconds > MAX_REGISTRATION_TTL_SECONDS
+        {
+            return Err(PolicyError::RegistrationTtlSeconds);
+        }
         Ok(())
     }
 
@@ -257,16 +293,24 @@ mod tests {
     fn shipped_policies_fund_a_payment_above_the_reserve() {
         let testnet = Policy::from_toml(include_str!("../policy/testnet.toml")).expect("testnet");
         let mainnet = Policy::from_toml(include_str!("../policy/mainnet.toml")).expect("mainnet");
-        let mut mainnet_as_testnet = mainnet.clone();
-        mainnet_as_testnet.chain = "testnet".to_string();
+        let mut mainnet_comparable = mainnet.clone();
+        mainnet_comparable.chain = "testnet".to_string();
+        mainnet_comparable.min_wallet_funding_shannons = testnet.min_wallet_funding_shannons;
         assert_eq!(
-            testnet, mainnet_as_testnet,
-            "testnet.toml and mainnet.toml must match in every setting except chain"
+            testnet, mainnet_comparable,
+            "testnet.toml and mainnet.toml must match in every setting except chain and min_wallet_funding_shannons"
         );
+        assert_eq!(testnet.min_wallet_funding_shannons, 100 * SHANNONS_PER_CKB);
+        assert_eq!(mainnet.min_wallet_funding_shannons, 500 * SHANNONS_PER_CKB);
         assert!(testnet.self_funded_reserve);
 
         for policy in [&testnet, &mainnet] {
             assert_eq!(policy.announced_node_name, "Studio LSP");
+            assert_eq!(policy.offline_hold_seconds, DEFAULT_OFFLINE_HOLD_SECONDS);
+            assert_eq!(
+                policy.registration_ttl_seconds,
+                DEFAULT_REGISTRATION_TTL_SECONDS
+            );
             assert!(policy.open_fee_shannons > 0);
             assert!(policy.receiver_max_amount_shannons() >= policy.min_amount_shannons);
             assert!(policy.max_funding_shannons > policy.receiver_max_amount_shannons());
@@ -360,6 +404,8 @@ mod tests {
             max_inflight_opens: 8,
             max_inbound_peers: DEFAULT_MAX_INBOUND_PEERS,
             open_failure_cooldown_seconds: DEFAULT_OPEN_FAILURE_COOLDOWN_SECONDS,
+            offline_hold_seconds: DEFAULT_OFFLINE_HOLD_SECONDS,
+            registration_ttl_seconds: DEFAULT_REGISTRATION_TTL_SECONDS,
             sponsor_receiver_reserve: false,
             sponsor_allowed_peers: Vec::new(),
             sponsor_max_total_ckb_shannons: None,
@@ -596,5 +642,68 @@ mod tests {
         )
         .unwrap();
         assert_eq!(explicit.min_wallet_funding_shannons, 50_000_000_000);
+    }
+
+    #[test]
+    fn validates_offline_hold_and_registration_ttl_seconds() {
+        let defaults = Policy::from_toml(
+            r#"
+            chain = "testnet"
+            announced_node_name = "Studio LSP"
+            open_fee_shannons = 1
+            min_amount_shannons = 1
+            max_funding_shannons = 30000000000
+            accept_funding_shannons = 20000000000
+            "#,
+        )
+        .unwrap();
+        assert_eq!(defaults.offline_hold_seconds, DEFAULT_OFFLINE_HOLD_SECONDS);
+        assert_eq!(
+            defaults.registration_ttl_seconds,
+            DEFAULT_REGISTRATION_TTL_SECONDS
+        );
+
+        assert!(Policy {
+            offline_hold_seconds: 0,
+            registration_ttl_seconds: 1,
+            ..shipped_amounts()
+        }
+        .validate()
+        .is_ok());
+        assert!(Policy {
+            offline_hold_seconds: MAX_OFFLINE_HOLD_SECONDS,
+            registration_ttl_seconds: MAX_REGISTRATION_TTL_SECONDS,
+            ..shipped_amounts()
+        }
+        .validate()
+        .is_ok());
+
+        assert_eq!(
+            Policy {
+                offline_hold_seconds: MAX_OFFLINE_HOLD_SECONDS + 1,
+                ..shipped_amounts()
+            }
+            .validate()
+            .unwrap_err(),
+            PolicyError::OfflineHoldSeconds
+        );
+        assert_eq!(
+            Policy {
+                registration_ttl_seconds: 0,
+                ..shipped_amounts()
+            }
+            .validate()
+            .unwrap_err(),
+            PolicyError::RegistrationTtlSeconds
+        );
+        assert_eq!(
+            Policy {
+                registration_ttl_seconds: MAX_REGISTRATION_TTL_SECONDS + 1,
+                ..shipped_amounts()
+            }
+            .validate()
+            .unwrap_err(),
+            PolicyError::RegistrationTtlSeconds
+        );
     }
 }

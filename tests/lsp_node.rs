@@ -70,6 +70,14 @@ fn shipped_policies_become_fnn_configs() {
             config.jit_open_failure_cooldown_seconds(),
             policy.open_failure_cooldown_seconds
         );
+        assert_eq!(
+            config.jit_offline_hold_seconds(),
+            policy.offline_hold_seconds
+        );
+        assert_eq!(
+            config.jit_registration_ttl_seconds(),
+            policy.registration_ttl_seconds
+        );
         assert_eq!(config.jit_self_funded_reserve(), policy.self_funded_reserve);
         assert_eq!(
             config.auto_accept_channel_ckb_funding_amount(),
@@ -896,6 +904,17 @@ async fn shipped_testnet_policy_opens_self_funded_reserve_for_zero_ckb_wallet() 
     // 0-CKB wallet spends out of its received balance through the LSP.
     let spend_amount = 5 * u128::from(SHANNONS_PER_CKB);
     let payer_channel = channels_with(&payer, lsp.pubkey)[0];
+    // Wait until second_paid finishes settling on payer_channel before snapshotting balance.
+    for _ in 0..250 {
+        let offered = payer
+            .get_channel_actor_state(payer_channel)
+            .get_offered_tlc_balance()
+            .unwrap_or(0);
+        if offered == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let payer_before = payer.get_local_balance_from_channel(payer_channel);
     let preimage = gen_rand_sha256_hash();
     let outgoing = InvoiceBuilder::new(fnn::invoice::Currency::Fibd)
@@ -1205,6 +1224,80 @@ fn applied_config(policy_toml: &str, template: &str) -> (Policy, FiberConfig) {
     let config = parse_fiber(&rendered);
     config.validate().expect("fnn accepts the applied config");
     (policy, config)
+}
+
+#[tokio::test]
+async fn shipped_testnet_policy_holds_payment_while_zero_ckb_wallet_is_offline() {
+    let _turn = NODE_TESTS.lock().await;
+    init_tracing();
+
+    let (policy, config) = applied_config(include_str!("../policy/testnet.toml"), TESTNET_TEMPLATE);
+    assert_eq!(policy.offline_hold_seconds, 60);
+    assert_eq!(policy.registration_ttl_seconds, 604_800);
+
+    let mut lsp = start_lsp(config).await;
+    let mut payer = NetworkNode::new_with_node_name("offline-hold-payer").await;
+    let lsp_pubkey_hex = hex::encode(lsp.pubkey.serialize());
+    let max_amount = u128::from(policy.receiver_max_amount_shannons());
+    let max_fee = u128::from(policy.open_fee_shannons);
+    let (middleware, fund_calls) = ZeroBalanceWalletMiddleware::new();
+    let mut wallet = NetworkNode::new_with_config(
+        NetworkNodeConfigBuilder::new()
+            .node_name(Some("offline-hold-wallet".to_string()))
+            .mock_chain_actor_middleware(Box::new(middleware))
+            .fiber_config_updater(move |cfg| {
+                cfg.jit.lsp_pubkey = Some(lsp_pubkey_hex);
+                cfg.jit.max_amount = Some(max_amount);
+                cfg.jit.max_open_fee = Some(max_fee);
+            })
+            .build(),
+    )
+    .await;
+
+    payer.connect_to(&mut lsp).await;
+    open_channel(&mut payer, lsp.pubkey, HUGE_CKB_AMOUNT, true, Some(0))
+        .await
+        .expect("payer opens a public channel");
+    wait_for_channel(&mut payer, lsp.pubkey).await;
+    wait_for_channel(&mut lsp, payer.pubkey).await;
+    wait_for_network_graph_update(&payer, 1).await;
+    wait_until_node_supports_trampoline_routing(&payer, &lsp).await;
+
+    wallet.connect_to(&mut lsp).await;
+    wait_for_registration(&mut wallet, &mut lsp).await;
+
+    let amount = 150 * u128::from(SHANNONS_PER_CKB);
+    let open_fee = u128::from(policy.open_fee_shannons);
+    let quoted = invoice(&wallet, amount).await;
+    assert_eq!(quoted.jit_open_fee(), None);
+
+    // Go offline after registering; LSP holds the payment under shipped offline_hold_seconds = 60.
+    wallet.stop().await;
+    lsp.expect_debug_event("JitChannelUnregistered").await;
+
+    let paid = payer
+        .send_payment(payment(&quoted, 20_000_000))
+        .await
+        .expect("send payment while 0-CKB wallet is offline");
+    lsp.expect_debug_event("JitOfflinePaymentHeld").await;
+
+    // Wallet comes back online and re-registers; held payment opens and settles cleanly.
+    wallet.start().await;
+    wallet.connect_to(&mut lsp).await;
+    wait_for_registration(&mut wallet, &mut lsp).await;
+
+    let channel_id = wait_for_channel(&mut wallet, lsp.pubkey).await;
+    wait_for_channel(&mut lsp, wallet.pubkey).await;
+    payer.wait_until_success(paid.payment_hash).await;
+
+    let reserve = u128::from(
+        wallet
+            .get_channel_actor_state(channel_id)
+            .local_reserved_ckb_amount,
+    );
+    let expected_balance = amount - reserve - open_fee;
+    wait_for_local_balance(&wallet, channel_id, expected_balance).await;
+    assert_eq!(fund_calls.load(Ordering::SeqCst), 0);
 }
 
 #[test]
