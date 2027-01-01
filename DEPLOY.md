@@ -2,7 +2,7 @@
 
 Studio LSP is one public Fiber node. Fiber Studio wallets stay on users' machines. You lock CKB so those wallets can receive. Each user locks their own CKB when they want to send.
 
-Install `fnn` from the pinned public Fiber commit [`5ea5b6e57ac645f5c836cdf6d7d5087254a99f0b`](https://github.com/chukwuma619/fiber/commit/5ea5b6e57ac645f5c836cdf6d7d5087254a99f0b) (`https://github.com/chukwuma619/fiber.git`, branch `feat/jit-channel`) before you run Studio LSP. Studio LSP, `fiber-ffi`, the gateway, the watchtower node, and the test payer all pin this commit and take upgrades from `develop` only explicitly after re-running the tests. Studio LSP only edits that node's `config.yml`. It does not start `fnn`. The `fnn` you install has to understand the structured `fiber.jit:` block (including `jit.inbound_cushion`).
+Install `fnn` from the pinned public Fiber commit [`8bdf4a5b52e657265a1feaeffba29b0ab6380ac0`](https://github.com/chukwuma619/fiber/commit/8bdf4a5b52e657265a1feaeffba29b0ab6380ac0) (`https://github.com/chukwuma619/fiber.git`, branch `feat/jit-channel`) before you run Studio LSP. Studio LSP, `fiber-ffi`, the gateway, the watchtower node, and the test payer all pin this commit and take upgrades from `develop` only explicitly after re-running the tests. Studio LSP only edits that node's `config.yml`. It does not start `fnn`. The `fnn` you install has to understand the structured `fiber.jit:` block (including `jit.inbound_cushion`).
 
 Amounts below are the shipped policies. 1 CKB is 100,000,000 shannons.
 

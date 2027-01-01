@@ -211,7 +211,25 @@ async fn advertised_maximum_opens_and_one_shannon_over_does_not() {
     assert_eq!(policy.receiver_max_amount_shannons(), payment_cap);
     let (payer, mut lsp, mut wallet) = connect_payer_and_wallet(config, &policy).await;
 
-    let over = invoice(&wallet, u128::from(payment_cap) + 1).await;
+    let err = try_invoice(&wallet, u128::from(payment_cap) + 1)
+        .await
+        .expect_err("new_invoice must reject one shannon above the advertised cap");
+    assert!(
+        err.contains("Invoice amount exceeds the JIT maximum"),
+        "unexpected error: {err}"
+    );
+
+    let preimage = gen_rand_sha256_hash();
+    let over = InvoiceBuilder::new(fnn::invoice::Currency::Fibd)
+        .amount(Some(u128::from(payment_cap) + 1))
+        .payment_preimage(preimage)
+        .payee_pub_key(wallet.pubkey.into())
+        .trampoline_route_hint(lsp.pubkey.into())
+        .allow_trampoline_routing(true)
+        .jit_open_fee(u128::from(policy.open_fee_shannons))
+        .build_with_sign(|hash| SECP256K1.sign_ecdsa_recoverable(hash, &wallet.private_key.0))
+        .expect("build over-cap invoice");
+    wallet.insert_invoice(over.clone(), Some(preimage));
     let rejected = payer
         .send_payment(payment(&over, 1_000_000))
         .await
